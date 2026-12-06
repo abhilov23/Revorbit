@@ -13,6 +13,206 @@ Revorbit is a GitHub App that automatically reviews pull requests with AI. When 
 6. Each finding is resolved to a real diff position; only those are posted as inline review comments, with the rest folded into the review body.
 7. Results are persisted to the database and shown on the dashboard.
 
+## System design & architecture
+
+### High-level component architecture
+
+```mermaid
+flowchart TB
+  subgraph External["External Services"]
+    User["Developer Browser"]
+    GH["GitHub Platform (Webhooks, OAuth, REST API)"]
+    LLM["OpenAI-Compatible AI Provider"]
+    Resend["Resend Email Service"]
+  end
+
+  subgraph Apps["Applications (apps/)"]
+    Web["apps/web - Next.js Dashboard (:3001)"]
+    Api["apps/api - Hono REST & Webhook API (:3000)"]
+    Worker["apps/worker - BullMQ Background Workers"]
+  end
+
+  subgraph Data["State & Messaging"]
+    Postgres[("PostgreSQL (Prisma ORM)")]
+    Redis[("Redis (Sessions, Rate Limits, BullMQ)")]
+  end
+
+  subgraph Packages["Shared Packages (packages/)"]
+    PkgGithub["@revorbit/github (App Auth, HMAC Webhook, Diff Mapper)"]
+    PkgAi["@revorbit/ai (Chunker, Prompts, JSON Parser, Path Guard)"]
+    PkgQueue["@revorbit/queue (BullMQ Queues & Workers)"]
+    PkgShared["@revorbit/shared (Autonomy Capabilities, Roles, Types)"]
+    PkgDb["@revorbit/database (Prisma Client & Schema)"]
+  end
+
+  User -->|HTTPS / Session Cookie| Web
+  User -->|GitHub OAuth / REST + Idempotency-Key| Api
+  Web -->|REST API Calls| Api
+
+  GH -->|Signed Webhooks HMAC-SHA256| Api
+  Api -->|OAuth & Installation Lookup| GH
+  Api -->|Password Reset Emails| Resend
+
+  Api -->|Verify & Parse Webhooks| PkgGithub
+  Api -->|Enqueue Identifiers Only| PkgQueue
+  Api -->|Read / Write Domain Data| PkgDb
+
+  Worker -->|Consume Jobs| PkgQueue
+  Worker -->|Fetch PR Diffs, Context & Post Reviews| PkgGithub
+  Worker -->|Run Chunks, Triage & Fix Generation| PkgAi
+  Worker -->|Gate GitHub Writes| PkgShared
+  Worker -->|Persist Findings & Status| PkgDb
+
+  PkgQueue <-->|reviews & issues queues| Redis
+  Api <-->|Sessions, OAuth State, Rate Limits| Redis
+  PkgDb <--> Postgres
+  PkgGithub <-->|Installation-Scoped Octokit| GH
+  PkgAi <-->|Structured JSON Completions| LLM
+```
+
+### API security & middleware pipeline
+
+Every HTTP request entering `apps/api` passes through an ordered middleware chain before reaching route handlers under `/api/v1`:
+
+```mermaid
+flowchart LR
+  Req["Incoming Request"] --> ReqId["requestIdMiddleware"]
+  ReqId --> SecHeaders["secureHeaders"]
+  SecHeaders --> ReqLog["loggerMiddleware"]
+  ReqLog --> BodyLimit["bodyLimitMiddleware (MAX_BODY_BYTES)"]
+  BodyLimit --> Csrf["csrfProtection (Origin/Referer check; webhook exempt)"]
+  Csrf --> Idem["idempotency (Idempotency-Key replay/409)"]
+  Idem --> Cors["cors (CORS_ORIGIN + credentials)"]
+  Cors --> RateLimit["apiRateLimit (tighter limits on /auth/*)"]
+  RateLimit --> Routes["/api/v1 Routes (/health, /github, /auth, /repositories, /reviews, /issues, /settings)"]
+```
+
+### Monorepo package boundaries
+
+```mermaid
+flowchart LR
+  WebApp["apps/web"] --> Shared["@revorbit/shared"]
+  WebApp --> Validators["@revorbit/validators"]
+
+  ApiApp["apps/api"] --> Github["@revorbit/github"]
+  ApiApp --> Queue["@revorbit/queue"]
+  ApiApp --> Db["@revorbit/database"]
+  ApiApp --> Validators
+  ApiApp --> Logger["@revorbit/logger"]
+  ApiApp --> Shared
+
+  WorkerApp["apps/worker"] --> Ai["@revorbit/ai"]
+  WorkerApp --> Github
+  WorkerApp --> Queue
+  WorkerApp --> Db
+  WorkerApp --> Logger
+  WorkerApp --> Shared
+
+  Ai --> Shared
+  Github --> Shared
+  Queue --> Shared
+  Validators --> Shared
+```
+
+### Autonomy & capability model
+
+Autonomy levels are additive and mapped centrally in `packages/shared/src/autonomy.ts`. Every GitHub write operation asserts an explicit capability rather than checking autonomy strings inline.
+
+```mermaid
+flowchart LR
+  Observe["OBSERVE: ANALYZE"] --> Suggest["SUGGEST: + COMMENT"]
+  Suggest --> Propose["PROPOSE: + CREATE_BRANCH, COMMIT_CHANGES, CREATE_PR"]
+  Propose --> Autonomous["AUTONOMOUS: + REQUEST_CHANGES"]
+```
+
+### Data model
+
+```mermaid
+erDiagram
+  User ||--o| UserSettings : "has defaults"
+  User ||--o{ Installation : "owns"
+  Installation ||--o{ Repository : "contains"
+  Repository ||--o| RepositorySettings : "configured by"
+  Repository ||--o{ Review : "has"
+  Repository ||--o{ Issue : "tracks"
+  Review ||--o{ ReviewComment : "contains"
+
+  User {
+    string id PK
+    int githubId UK
+    string login
+    string email UK
+    string resetTokenHash UK
+  }
+  UserSettings {
+    string id PK
+    string userId UK
+    string defaultModel
+    int defaultMaxFiles
+    AutonomyLevel defaultAutonomy
+  }
+  Installation {
+    string id PK
+    int githubId UK
+    string accountLogin
+    string accountType
+    string userId FK
+    int installedByGithubId
+  }
+  Repository {
+    string id PK
+    int githubId UK
+    string fullName UK
+    string defaultBranch
+    string installationId FK
+  }
+  RepositorySettings {
+    string id PK
+    string repositoryId UK
+    boolean enabled
+    Role role
+    AutonomyLevel autonomyLevel
+    string model
+    int maxFiles
+    int maxTokens
+  }
+  Review {
+    string id PK
+    string repositoryId FK
+    int pullNumber
+    string headSha
+    ReviewStatus status
+    boolean partial
+    int chunksAnalyzed
+    int chunksFailed
+  }
+  ReviewComment {
+    string id PK
+    string reviewId FK
+    string filePath
+    int line
+    FindingCategory category
+    Severity severity
+    boolean inline
+  }
+  Issue {
+    string id PK
+    string repositoryId FK
+    int number
+    IssueStatus status
+    IssueType issueType
+    float confidence
+    string fixBranch
+    int fixPullNumber
+  }
+  WebhookDelivery {
+    string id PK
+    string event
+    string action
+    string repository
+  }
+```
+
 ## Monorepo structure
 
 ```text
@@ -329,27 +529,67 @@ Account-level defaults live in `UserSettings` (default model, max files, default
 notification preferences) and are applied to repositories as they are connected. Existing
 repositories keep their own settings and can be changed individually at any time.
 
-## Review pipeline
+## Review & issue pipelines
 
-```text
-GitHub pull_request webhook
-      ↓  claim delivery (idempotent)
-create Review (unique on repo + pull number + head SHA)
-      ↓  enqueue identifiers only
-BullMQ "reviews" queue
-      ↓
-Worker re-fetches the pull request and its files from GitHub
-      ↓  chunk the diff, bounded concurrency
-AI (role + focus areas + custom instructions)
-      ↓  validate JSON, drop unsent files, cap at 10
-resolve each finding to a diff position (LEFT / RIGHT)
-      ↓
-persist (marking the review partial if chunks failed)
-      ↓  autonomy gate on COMMENT
-post inline comments + review body to GitHub
+### Pull request review sequence
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant GH as GitHub
+  participant API as apps/api (Webhook)
+  participant DB as PostgreSQL
+  participant Q as Redis / BullMQ (reviews)
+  participant W as apps/worker
+  participant AI as @revorbit/ai + LLM
+
+  GH->>API: POST /api/v1/github/webhook (pull_request)
+  API->>API: Verify HMAC-SHA256 over raw body
+  API->>DB: Claim x-github-delivery in WebhookDelivery
+  API->>DB: Upsert Repository & RepositorySettings
+  API->>DB: Create Review (unique repo + PR + headSha)
+  API->>Q: Enqueue process-review (identifiers only)
+  API-->>GH: 200 OK
+
+  Q->>W: Deliver job (concurrency = WORKER_CONCURRENCY)
+  W->>DB: Update Review status = IN_PROGRESS
+  W->>GH: Fetch PR headSha, changed files & dependency context
+  W->>AI: Clamp & chunk diff, run bounded-concurrency analysis
+  AI-->>W: Validated JSON summary + up to 10 findings (partial flag if chunks fail)
+
+  alt Autonomy grants COMMENT
+    W->>W: Map findings to LEFT/RIGHT diff positions (unmapped -> body)
+    W->>GH: pulls.createReview on headSha
+  else OBSERVE autonomy
+    W->>W: Skip GitHub write
+  end
+
+  W->>DB: Transaction: Review (COMPLETED, partial) + ReviewComment rows (inline flag)
 ```
 
-The same shape applies to issues, ending in a draft pull request when autonomy allows.
+### Issue intelligence & fix proposal flow
+
+```mermaid
+flowchart TD
+  Trigger["Trigger: GitHub issues (opened/reopened), comment 'revorbit analyze' / 'revorbit fix', or Dashboard API"] --> JobType{"Job type in BullMQ 'issues' queue"}
+
+  JobType -->|analyze-issue| FetchIssue["Fetch issue + defaultBranch context + mentioned paths & manifests"]
+  FetchIssue --> RunTriage["issueEngine.analyzeIssue (untrusted input fenced as data)"]
+  RunTriage --> SaveTriage["Update Issue: COMPLETED, issueType, confidence, summary, proposedApproach, suspectedFiles"]
+
+  JobType -->|generate-issue-fix| CapGate{"Assert CREATE_BRANCH, COMMIT_CHANGES, CREATE_PR"}
+  CapGate -->|Denied| SkipFix["Log capability_denied and abort"]
+  CapGate -->|Granted| ClaimIssue["Single-flight DB claim (where fixPullNumber is null)"]
+  ClaimIssue --> FetchSuspects["Fetch suspectedFiles context from baseBranch"]
+  FetchSuspects --> GenFix["issueEngine.generateFix"]
+  GenFix --> PathGuard["validateFixFiles (reject traversal, .github/workflows, .env, secrets, lockfiles)"]
+  PathGuard --> CreateBranch["Create branch revorbit/fix-<number> from baseSha"]
+  CreateBranch --> CommitFiles["Commit validated files"]
+  CommitFiles --> DraftPR["Open Draft Pull Request for human review"]
+  DraftPR --> UpdateIssue["Persist fixBranch & fixPullNumber on Issue"]
+```
+
+Both worker queues run a periodic stale-job recovery sweep (`STALE_REVIEW_TIMEOUT_MS` = 30 min, `STALE_SWEEP_INTERVAL_MS` = 5 min) and drain in-flight jobs on `SIGTERM` / `SIGINT`.
 
 ## Infrastructure
 
