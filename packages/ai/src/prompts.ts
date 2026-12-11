@@ -246,4 +246,4 @@ export function buildReviewPrompt(
   return sections.join("\n");
 }
 
-export { clampFile, MAX_PROMPT_CHARS };
+export { clampFile, MAX_PROMPT_CHARS, ROLE_GUIDANCE };

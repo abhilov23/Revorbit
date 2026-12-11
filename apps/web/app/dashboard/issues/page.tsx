@@ -364,12 +364,17 @@ export default function IssuesPage() {
               <p className="text-sm font-medium">How fixes are proposed</p>
               <p className="mt-1 text-sm leading-6 text-muted-foreground">
                 A fix requires the repository&apos;s autonomy to be at least{" "}
-                <span className="font-medium text-foreground">Propose</span>.
-                Revorbit opens a branch and a{" "}
+                <span className="font-medium text-foreground">Propose</span>. On
+                issues, Revorbit opens a branch and a{" "}
                 <span className="font-medium text-foreground">
                   draft pull request
                 </span>{" "}
-                so a human reviews it before anything merges.
+                so a human reviews it before anything merges. On pull requests,
+                tagging{" "}
+                <code className="rounded bg-muted px-1 py-0.5 text-xs">
+                  @revorbit fix
+                </code>{" "}
+                commits directly to the PR branch.
               </p>
               <Button
                 className="mt-3"

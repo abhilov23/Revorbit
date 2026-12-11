@@ -1,23 +1,29 @@
 import { Prisma, prisma } from "@revorbit/database";
 import { github } from "@/lib/github";
+import { createIssuesQueue, createReviewsQueue } from "@revorbit/queue";
 import {
-  createIssuesQueue,
-  createRedis,
-  createReviewsQueue,
-} from "@revorbit/queue";
-import {
+  extractRevorbitMention,
+  hasCapability,
+  isBotSender,
   ISSUE_STATUS,
   REVIEW_STATUS,
   REVIEWABLE_PR_ACTIONS,
 } from "@revorbit/shared";
 import type {
   AnalyzeIssueRequest,
+  PrReplyRequest,
   ReviewConfiguration,
   ReviewRequest,
 } from "@revorbit/shared";
 
-import { redisConfig } from "@/config/env";
+import { getRedis } from "@/lib/redis";
 import { logger } from "@/lib/logger";
+
+export interface WebhookSender {
+  id?: number;
+  login?: string;
+  type?: string;
+}
 
 export interface PullRequestEvent {
   action: string;
@@ -31,10 +37,10 @@ export interface PullRequestEvent {
   pull_request: {
     number: number;
     title: string;
-    head: { sha: string };
+    head: { sha: string; ref?: string };
     draft?: boolean;
   };
-  sender?: { id: number };
+  sender?: WebhookSender;
 }
 
 export interface InstallationEvent {
@@ -96,7 +102,30 @@ export interface IssueCommentEvent {
     default_branch: string;
   };
   installation: { id: number };
-  sender?: { id: number };
+  sender?: WebhookSender;
+}
+
+export interface PullRequestReviewCommentEvent {
+  action: string;
+  pull_request: {
+    number: number;
+    title: string;
+    head: { sha: string };
+  };
+  comment: {
+    id: number;
+    body?: string | null;
+    path?: string;
+    commit_id?: string;
+  };
+  repository: {
+    id: number;
+    name: string;
+    owner: { login: string };
+    default_branch: string;
+  };
+  installation: { id: number };
+  sender?: WebhookSender;
 }
 
 export interface WebhookResult {
@@ -119,8 +148,8 @@ export interface InstallationSummary {
   }>;
 }
 
-const reviewsQueue = createReviewsQueue(createRedis(redisConfig));
-const issuesQueue = createIssuesQueue(createRedis(redisConfig));
+const reviewsQueue = createReviewsQueue(getRedis());
+const issuesQueue = createIssuesQueue(getRedis());
 
 function toConfiguration(settings: {
   role: ReviewConfiguration["role"];
@@ -167,6 +196,16 @@ class GitHubService {
       payload.action !== "ready_for_review"
     ) {
       return { processed: false, reason: "pull request is a draft" };
+    }
+
+    if (
+      isBotSender(payload.sender) &&
+      payload.pull_request.head.ref?.startsWith("revorbit/")
+    ) {
+      return {
+        processed: false,
+        reason: "ignored revorbit-authored pull request",
+      };
     }
 
     const owner = payload.repository.owner.login;
@@ -351,26 +390,50 @@ class GitHubService {
   }
 
   /**
-   * `issue_comment` carries operational triggers rather than review work:
+   * Handles GitHub `issue_comment` webhooks:
    *
-   * - `revorbit analyze` re-runs analysis on an existing issue.
-   * - `revorbit fix` asks for a proposed fix, subject to autonomy.
+   * - On a Pull Request: only replies when `@revorbit` is tagged by a non-bot user.
+   * - On an Issue: runs `revorbit analyze` / `revorbit fix` (with optional `@`).
    *
-   * Anything else is ignored, so an ordinary comment never spends AI budget.
+   * Anything else is ignored so bots never loop and ordinary chatter never
+   * spends AI budget.
    */
-  async handleIssueComment(payload: IssueCommentEvent): Promise<WebhookResult> {
+  async handleIssueComment(
+    payload: IssueCommentEvent,
+    deliveryId?: string,
+  ): Promise<WebhookResult> {
     if (payload.action !== "created") {
       return { processed: false, reason: `ignored action ${payload.action}` };
     }
 
-    if (payload.issue.pull_request) {
-      return { processed: false, reason: "comment is on a pull request" };
+    if (isBotSender(payload.sender)) {
+      return { processed: false, reason: "ignored bot comment" };
     }
 
     const body = payload.comment.body?.trim() ?? "";
 
-    const wantsAnalyze = /^revorbit\s+analyze\b/i.test(body);
-    const wantsFix = /^revorbit\s+fix\b/i.test(body);
+    if (payload.issue.pull_request) {
+      const mention = extractRevorbitMention(body);
+      if (!mention.mentioned) {
+        return {
+          processed: false,
+          reason: "revorbit not mentioned on pull request",
+        };
+      }
+
+      return this.enqueuePullRequestReply({
+        kind: "pr_comment",
+        repository: payload.repository,
+        installationId: payload.installation.id,
+        pullRequestNumber: payload.issue.number,
+        commentId: payload.comment.id,
+        senderGithubId: payload.sender?.id,
+        deliveryId,
+      });
+    }
+
+    const wantsAnalyze = /^@?revorbit(?:\[bot\])?\s+analyze\b/i.test(body);
+    const wantsFix = /^@?revorbit(?:\[bot\])?\s+fix\b/i.test(body);
 
     if (!wantsAnalyze && !wantsFix) {
       return { processed: false, reason: "no revorbit command in comment" };
@@ -449,6 +512,104 @@ class GitHubService {
     });
 
     return { processed: true, issueId: issue.id };
+  }
+
+  /**
+   * Handles inline PR review comment replies (`pull_request_review_comment`).
+   *
+   * Only replies when a non-bot user explicitly tags `@revorbit`, preventing
+   * reply loops while letting developers ask follow-ups on specific commits
+   * and lines.
+   */
+  async handlePullRequestReviewComment(
+    payload: PullRequestReviewCommentEvent,
+    deliveryId?: string,
+  ): Promise<WebhookResult> {
+    if (payload.action !== "created") {
+      return { processed: false, reason: `ignored action ${payload.action}` };
+    }
+
+    if (isBotSender(payload.sender)) {
+      return { processed: false, reason: "ignored bot review comment" };
+    }
+
+    const mention = extractRevorbitMention(payload.comment.body);
+    if (!mention.mentioned) {
+      return {
+        processed: false,
+        reason: "revorbit not mentioned in review comment",
+      };
+    }
+
+    return this.enqueuePullRequestReply({
+      kind: "review_comment",
+      repository: payload.repository,
+      installationId: payload.installation.id,
+      pullRequestNumber: payload.pull_request.number,
+      commentId: payload.comment.id,
+      senderGithubId: payload.sender?.id,
+      deliveryId,
+    });
+  }
+
+  private async enqueuePullRequestReply(input: {
+    kind: PrReplyRequest["kind"];
+    repository: {
+      id: number;
+      name: string;
+      owner: { login: string };
+      default_branch: string;
+    };
+    installationId: number;
+    pullRequestNumber: number;
+    commentId: number;
+    senderGithubId?: number;
+    deliveryId?: string;
+  }): Promise<WebhookResult> {
+    const owner = input.repository.owner.login;
+    const repo = input.repository.name;
+
+    const repository = await this.upsertRepository({
+      githubId: input.repository.id,
+      owner,
+      name: repo,
+      fullName: `${owner}/${repo}`,
+      defaultBranch: input.repository.default_branch,
+      installationId: input.installationId,
+      senderGithubId: input.senderGithubId,
+    });
+
+    const settings = await prisma.repositorySettings.upsert({
+      where: { repositoryId: repository.id },
+      create: { repositoryId: repository.id },
+      update: {},
+    });
+
+    if (!settings.enabled) {
+      return { processed: false, reason: "automation disabled for repository" };
+    }
+
+    if (!hasCapability(settings.autonomyLevel, "COMMENT")) {
+      return {
+        processed: false,
+        reason: "autonomy does not grant COMMENT capability",
+      };
+    }
+
+    const request: PrReplyRequest = {
+      kind: input.kind,
+      repository: { owner, name: repo, installationId: input.installationId },
+      pullRequestNumber: input.pullRequestNumber,
+      commentId: input.commentId,
+      model: settings.model,
+      configuration: toConfiguration(settings),
+      maxFiles: settings.maxFiles,
+      ...(input.deliveryId ? { deliveryId: input.deliveryId } : {}),
+    };
+
+    await reviewsQueue.enqueueReply(request);
+
+    return { processed: true };
   }
 
   async handleInstallation(payload: InstallationEvent): Promise<WebhookResult> {

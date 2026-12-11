@@ -58,6 +58,9 @@ export interface GithubClient {
     number: number;
     title: string;
     headSha: string;
+    headRef: string;
+    baseRef: string;
+    isFork: boolean;
   }>;
 
   getPullRequestFiles(
@@ -164,6 +167,82 @@ export interface GithubClient {
     fromSha: string,
   ): Promise<void>;
 
+  createOrResetBranch(
+    installationId: number,
+    owner: string,
+    repo: string,
+    branch: string,
+    fromSha: string,
+  ): Promise<void>;
+
+  getPullRequestReviewComment(
+    installationId: number,
+    owner: string,
+    repo: string,
+    commentId: number,
+  ): Promise<{
+    id: number;
+    body: string;
+    path: string;
+    line: number | null;
+    originalLine: number | null;
+    commitId: string;
+    diffHunk: string;
+    inReplyToId?: number;
+    author: { login: string; type: string };
+  }>;
+
+  listPullRequestReviewComments(
+    installationId: number,
+    owner: string,
+    repo: string,
+    pullNumber: number,
+  ): Promise<
+    Array<{
+      id: number;
+      body: string;
+      path: string;
+      commitId: string;
+      inReplyToId?: number;
+      author: { login: string; type: string };
+    }>
+  >;
+
+  getIssueComment(
+    installationId: number,
+    owner: string,
+    repo: string,
+    commentId: number,
+  ): Promise<{
+    id: number;
+    body: string;
+    author: { login: string; type: string };
+  }>;
+
+  listPullRequestCommits(
+    installationId: number,
+    owner: string,
+    repo: string,
+    pullNumber: number,
+  ): Promise<Array<{ sha: string; message: string }>>;
+
+  replyToReviewComment(
+    installationId: number,
+    owner: string,
+    repo: string,
+    pullNumber: number,
+    commentId: number,
+    body: string,
+  ): Promise<void>;
+
+  createIssueComment(
+    installationId: number,
+    owner: string,
+    repo: string,
+    issueNumber: number,
+    body: string,
+  ): Promise<void>;
+
   commitFiles(
     installationId: number,
     owner: string,
@@ -192,12 +271,18 @@ const PER_PAGE = 100;
 const TOKEN_TTL_MS = 50 * 60 * 1000;
 const MAX_PAGES = 10;
 
+function normalizePrivateKey(privateKey: string): string {
+  return privateKey.includes("\\n")
+    ? privateKey.replace(/\\n/g, "\n")
+    : privateKey;
+}
+
 export function createGithubApp(config: GithubAppConfig): GithubClient {
   const app = new Octokit({
     authStrategy: createAppAuth,
     auth: {
       appId: config.appId,
-      privateKey: config.privateKey,
+      privateKey: normalizePrivateKey(config.privateKey),
     },
   });
 
@@ -349,6 +434,12 @@ export function createGithubApp(config: GithubAppConfig): GithubClient {
       number: data.number,
       title: data.title,
       headSha: data.head.sha,
+      headRef: data.head.ref,
+      baseRef: data.base.ref,
+      isFork:
+        Boolean(data.head.repo?.fork) ||
+        (data.head.repo?.full_name !== undefined &&
+          data.head.repo.full_name !== data.base.repo.full_name),
     };
   }
 
@@ -699,6 +790,188 @@ export function createGithubApp(config: GithubAppConfig): GithubClient {
   }
 
   /**
+   * Creates a fix branch, or resets it to `fromSha` if a prior failed attempt
+   * left the ref behind before opening a pull request.
+   */
+  async function createOrResetBranch(
+    installationId: number,
+    owner: string,
+    repo: string,
+    branch: string,
+    fromSha: string,
+  ) {
+    try {
+      await createBranch(installationId, owner, repo, branch, fromSha);
+    } catch (error) {
+      const status = (error as { status?: number }).status;
+      if (status !== 422) {
+        throw error;
+      }
+
+      await withInstallation(installationId, (octokit) =>
+        octokit.rest.git.updateRef({
+          owner,
+          repo,
+          ref: `heads/${branch}`,
+          sha: fromSha,
+          force: true,
+        }),
+      );
+    }
+  }
+
+  async function getPullRequestReviewComment(
+    installationId: number,
+    owner: string,
+    repo: string,
+    commentId: number,
+  ) {
+    const { data } = await withInstallation(installationId, (octokit) =>
+      octokit.rest.pulls.getReviewComment({
+        owner,
+        repo,
+        comment_id: commentId,
+      }),
+    );
+
+    return {
+      id: data.id,
+      body: data.body ?? "",
+      path: data.path,
+      line: data.line ?? null,
+      originalLine: data.original_line ?? null,
+      commitId: data.commit_id,
+      diffHunk: data.diff_hunk ?? "",
+      ...(data.in_reply_to_id ? { inReplyToId: data.in_reply_to_id } : {}),
+      author: {
+        login: data.user?.login ?? "unknown",
+        type: data.user?.type ?? "User",
+      },
+    };
+  }
+
+  async function listPullRequestReviewComments(
+    installationId: number,
+    owner: string,
+    repo: string,
+    pullNumber: number,
+  ) {
+    const comments = await withInstallation(installationId, (octokit) =>
+      collectPages(async (page) => {
+        const { data, headers } = await octokit.rest.pulls.listReviewComments({
+          owner,
+          repo,
+          pull_number: pullNumber,
+          per_page: PER_PAGE,
+          page,
+        });
+
+        return { data, headers };
+      }, parseNextPage),
+    );
+
+    return comments.map((comment) => ({
+      id: comment.id,
+      body: comment.body ?? "",
+      path: comment.path,
+      commitId: comment.commit_id,
+      ...(comment.in_reply_to_id
+        ? { inReplyToId: comment.in_reply_to_id }
+        : {}),
+      author: {
+        login: comment.user?.login ?? "unknown",
+        type: comment.user?.type ?? "User",
+      },
+    }));
+  }
+
+  async function getIssueComment(
+    installationId: number,
+    owner: string,
+    repo: string,
+    commentId: number,
+  ) {
+    const { data } = await withInstallation(installationId, (octokit) =>
+      octokit.rest.issues.getComment({
+        owner,
+        repo,
+        comment_id: commentId,
+      }),
+    );
+
+    return {
+      id: data.id,
+      body: data.body ?? "",
+      author: {
+        login: data.user?.login ?? "unknown",
+        type: data.user?.type ?? "User",
+      },
+    };
+  }
+
+  async function listPullRequestCommits(
+    installationId: number,
+    owner: string,
+    repo: string,
+    pullNumber: number,
+  ) {
+    const commits = await withInstallation(installationId, (octokit) =>
+      collectPages(async (page) => {
+        const { data, headers } = await octokit.rest.pulls.listCommits({
+          owner,
+          repo,
+          pull_number: pullNumber,
+          per_page: PER_PAGE,
+          page,
+        });
+
+        return { data, headers };
+      }, parseNextPage),
+    );
+
+    return commits.map((commit) => ({
+      sha: commit.sha,
+      message: commit.commit.message,
+    }));
+  }
+
+  async function replyToReviewComment(
+    installationId: number,
+    owner: string,
+    repo: string,
+    pullNumber: number,
+    commentId: number,
+    body: string,
+  ) {
+    await withInstallation(installationId, (octokit) =>
+      octokit.rest.pulls.createReplyForReviewComment({
+        owner,
+        repo,
+        pull_number: pullNumber,
+        comment_id: commentId,
+        body,
+      }),
+    );
+  }
+
+  async function createIssueComment(
+    installationId: number,
+    owner: string,
+    repo: string,
+    issueNumber: number,
+    body: string,
+  ) {
+    await withInstallation(installationId, (octokit) =>
+      octokit.rest.issues.createComment({
+        owner,
+        repo,
+        issue_number: issueNumber,
+        body,
+      }),
+    );
+  }
+
+  /**
    * Writes files through the Git Data API.
    *
    * Using the content API per file would mean one request per file plus one
@@ -786,6 +1059,13 @@ export function createGithubApp(config: GithubAppConfig): GithubClient {
     getRepositoryContext,
     getRefSha,
     createBranch,
+    createOrResetBranch,
+    getPullRequestReviewComment,
+    listPullRequestReviewComments,
+    getIssueComment,
+    listPullRequestCommits,
+    replyToReviewComment,
+    createIssueComment,
     commitFiles,
     createPullRequest,
   };

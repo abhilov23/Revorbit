@@ -1,8 +1,7 @@
 import { createId } from "@paralleldrive/cuid2";
-import { createRedis } from "@revorbit/queue";
 import type { Redis } from "@revorbit/queue";
 
-import { redisConfig } from "@/config/env";
+import { getRedis } from "@/lib/redis";
 
 const STATE_PREFIX = "oauth:state:";
 /** OAuth round-trips should complete in minutes, not the session lifetime. */
@@ -45,6 +44,4 @@ export function createOAuthStateStore(redis: Redis): OAuthStateStore {
   };
 }
 
-const redis = createRedis(redisConfig);
-
-export const oauthStateStore = createOAuthStateStore(redis);
+export const oauthStateStore = createOAuthStateStore(getRedis());

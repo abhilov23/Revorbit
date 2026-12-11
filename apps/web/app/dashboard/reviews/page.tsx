@@ -97,8 +97,15 @@ export default function ReviewsPage() {
             Review history
           </h1>
           <p className="mt-2 max-w-2xl text-sm leading-6 text-muted-foreground sm:text-base">
-            Browse the latest reviews completed across your connected
-            repositories.
+            Browse reviews completed across your connected repositories. Tag{" "}
+            <code className="rounded bg-muted px-1 py-0.5 text-xs">
+              @revorbit
+            </code>{" "}
+            on any PR thread for follow-up answers or{" "}
+            <code className="rounded bg-muted px-1 py-0.5 text-xs">
+              @revorbit fix
+            </code>{" "}
+            to commit fixes when autonomy allows.
           </p>
         </div>
         <div className="rounded-xl border bg-background px-4 py-3">

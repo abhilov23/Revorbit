@@ -215,3 +215,22 @@ export interface GenerateFixRequest {
   configuration: ReviewConfiguration;
   deliveryId?: string;
 }
+
+export type PrReplyKind = "review_comment" | "pr_comment";
+
+/**
+ * Job payload for replying to a @revorbit mention on a pull request.
+ *
+ * Carries identifiers only so the worker fetches the latest comment text,
+ * thread history, and commit state directly from GitHub.
+ */
+export interface PrReplyRequest {
+  kind: PrReplyKind;
+  repository: ReviewRepository;
+  pullRequestNumber: number;
+  commentId: number;
+  model: string;
+  configuration: ReviewConfiguration;
+  maxFiles: number;
+  deliveryId?: string;
+}

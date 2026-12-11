@@ -39,8 +39,8 @@ export const Navbar = () => {
               aria-label="home"
               className="flex items-center space-x-2"
             >
-              <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-primary dark:bg-primary/30">
-                <Logo className="h-5 w-5 text-white" />
+              <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-[#09090B] text-[#FAFAFA] ring-1 ring-border/70">
+                <Logo className="h-5 w-5" />
               </div>
               <span className="text-lg font-semibold text-gray-900 dark:text-white">
                 Revorbit

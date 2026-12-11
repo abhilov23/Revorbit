@@ -1,9 +1,9 @@
 import type { MiddlewareHandler } from "hono";
-import { createRedis } from "@revorbit/queue";
 
-import { env, redisConfig } from "@/config/env";
+import { env } from "@/config/env";
+import { getRedis } from "@/lib/redis";
 
-const redis = createRedis(redisConfig);
+const redis = getRedis();
 
 /**
  * Resolves the address a rate-limit bucket should be keyed on.

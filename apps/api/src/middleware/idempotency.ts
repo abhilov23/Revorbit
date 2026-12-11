@@ -1,7 +1,7 @@
 import type { MiddlewareHandler } from "hono";
-import { createRedis } from "@revorbit/queue";
 
-import { env, redisConfig } from "@/config/env";
+import { env } from "@/config/env";
+import { getRedis } from "@/lib/redis";
 
 export const IDEMPOTENCY_HEADER = "idempotency-key";
 
@@ -20,7 +20,7 @@ interface CacheRecord {
   headers: Record<string, string>;
 }
 
-const redis = createRedis(redisConfig);
+const redis = getRedis();
 
 /**
  * Replay protection for dashboard mutations.

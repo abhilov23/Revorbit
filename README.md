@@ -12,6 +12,7 @@ Revorbit is a GitHub App that automatically reviews pull requests with AI. When 
 5. The AI returns a summary plus findings, each with a category, severity, and a suggested fix.
 6. Each finding is resolved to a real diff position; only those are posted as inline review comments, with the rest folded into the review body.
 7. Results are persisted to the database and shown on the dashboard.
+8. Developers can follow up on any PR by tagging `@revorbit <question>` in a review thread or PR comment for commit-aware replies, or `@revorbit fix <instructions>` to commit validated fixes directly onto the PR branch (when repository autonomy is `PROPOSE` or `AUTONOMOUS`).
 
 ## System design & architecture
 
@@ -320,13 +321,30 @@ docker compose -f infrastructure/docker/docker-compose.yml up -d postgres redis
 
 ## GitHub App setup
 
-1. Go to **Settings → Developer settings → GitHub Apps** and create a new app.
-2. Set the **Webhook URL** to `https://<your-tunnel-or-domain>/api/v1/github/webhook`.
-3. Set a **Webhook secret** and use the same value for `GITHUB_WEBHOOK_SECRET`.
-4. Grant **Repository permissions**: *Pull requests* (read/write), *Contents* (read), *Checks* (read).
-5. Subscribe to the **Pull request** webhook event.
-6. Install the app on your repositories.
-7. Download the app private key (`*.pem`) and point `GITHUB_PRIVATE_KEY_PATH` to it.
+1. Go to **Settings → Developer settings → GitHub Apps** and create a new app (or update your existing app for production).
+2. Under **Identifying and authorizing users**, set the **Callback URL** to:
+   - Local: `http://localhost:3000/api/v1/auth/github/callback`
+   - Production: `https://<your-backend-domain>/api/v1/auth/github/callback` (must match `GITHUB_OAUTH_REDIRECT_URI`).
+   - *(Optional)* Set **Setup URL** to `https://<your-vercel-domain>/dashboard/repositories`.
+3. Set the **Webhook URL** to `https://<your-backend-domain>/api/v1/github/webhook` (or your tunnel URL locally) and set a **Webhook secret** matching `GITHUB_WEBHOOK_SECRET`.
+4. Grant **Repository permissions**:
+   - **Contents**: *Read and write* (read for context fetching; write for `PROPOSE`/`AUTONOMOUS` fix branches and commits)
+   - **Pull requests**: *Read and write* (post reviews and open draft fix PRs)
+   - **Issues**: *Read-only* (or *Read and write*, for issue triage and `revorbit analyze` / `revorbit fix` triggers)
+   - **Metadata**: *Read-only*
+5. Grant **Account permissions**:
+   - **Email addresses**: *Read-only* (used during GitHub OAuth sign-in when primary email is private)
+6. Subscribe to **Webhook events**:
+   - **Pull request** (`pull_request`)
+   - **Pull request review comment** (`pull_request_review_comment`, for `@revorbit` replies in inline review threads)
+   - **Issues** (`issues`)
+   - **Issue comment** (`issue_comment`, for `@revorbit` PR replies and `revorbit analyze` / `revorbit fix` on issues)
+   - **Installation** / **Installation repositories** (ensure repository add/remove events are enabled)
+7. Copy the **App ID** (`GITHUB_APP_ID`), **Client ID** (`GITHUB_CLIENT_ID`), and generate a **Client secret** (`GITHUB_CLIENT_SECRET`).
+8. Generate and download a **Private key** (`*.pem`):
+   - Locally: point `GITHUB_PRIVATE_KEY_PATH` to the `.pem` file.
+   - Production container: set `GITHUB_PRIVATE_KEY` with the PEM contents (single-line `\n`-escaped or multiline).
+9. Install the app on your target repositories.
 
 For local development behind a tunnel, any HTTP tunnel works. On Windows, start `cloudflared` against the API's IPv4 loopback address (not `localhost`, which can resolve to IPv6):
 
@@ -350,12 +368,11 @@ cloudflared tunnel --url http://127.0.0.1:3000
 Tests use Node's built-in test runner (`node:test`) via `tsx` — no test framework
 dependency. They cover the logic where a mistake is expensive and the code is pure:
 
-- **`packages/shared`** — autonomy-to-capability mapping, including that the ladder is
-  monotonic and never grants a capability at OBSERVE.
+- **`packages/shared`** — autonomy-to-capability mapping (monotonic ladder, zero write capabilities at `OBSERVE`), `@revorbit` / `@revorbit fix` mention parsing, and bot-sender detection.
 - **`packages/github`** — diff position resolution for added, deleted, context, multi-hunk,
   new-file and deleted-file diffs, plus the unmapped-finding fallback path.
 - **`packages/ai`** — generated-fix path validation (traversal, CI workflows, secrets,
-  lockfiles), review-response parsing against the severity and category unions, and diff
+  lockfiles), review-response parsing against the severity and category unions, PR reply & fix generation, and diff
   chunking.
 
 Run with `pnpm test`. GitHub and AI integrations are never called for real.
@@ -368,6 +385,7 @@ Run with `pnpm test`. GitHub and AI integrations are never called for real.
 - The worker validates the response (`packages/ai/src/parser.ts`), drops any comment referencing a file that was not actually sent to the model, then posts the rest to GitHub as inline comments (`apps/worker/src/index.ts`).
 - Chunks are reviewed with bounded concurrency, and a single failed chunk is logged rather than discarding the findings from the chunks that succeeded.
 - Comments with a `fixedCode` render on GitHub with a **Commit suggestion** button, so the reviewer can apply the fix in one click.
+- Developers can tag `@revorbit <question>` in any PR comment or inline review thread for commit-aware follow-up replies, or tag `@revorbit fix <instructions>` (on repositories with `PROPOSE` or `AUTONOMOUS` autonomy) to generate and commit a validated fix directly onto the PR's branch.
 
 ## Review categories
 
@@ -398,7 +416,7 @@ Each repository carries its own review profile, edited from the dashboard under
 Every finding carries a **category** (`bug`, `security`, `performance`, `quality`,
 `maintainability`, `architecture`) and a **severity** (`info`, `low`, `medium`, `high`, `critical`).
 
-A review is only ever reported as a GitHub comment; nothing is applied automatically.
+Initial PR reviews are only ever reported as GitHub comments and suggestions; repository code is only committed when explicitly requested via `@revorbit fix` on a PR or `revorbit fix` / **Propose fix** on an issue (requiring `PROPOSE` or `AUTONOMOUS` autonomy).
 
 ### Partial reviews
 
@@ -474,7 +492,8 @@ without it, development logs the message (including the link) instead. Productio
 - Dashboard mutations accept an optional `Idempotency-Key`. A retry with the same key and body
   replays the cached response; the same key with a different body is rejected with `409`. This
   covers the cookie-auth case where an applied request is retried because its response was lost.
-- Every GitHub write is gated on an autonomy capability resolved from repository settings.
+- Bot-authored comments and `revorbit/` bot PRs are ignored (`isBotSender`), and PR replies/fixes require an explicit `@revorbit` tag on `action === "created"` events, preventing infinite reply loops.
+- Every GitHub write is gated on an autonomy capability resolved from repository settings. Direct PR commits via `@revorbit fix` also reject external fork PRs safely and validate all target paths before writing.
 - The credential endpoints (`/auth/login`, `/auth/signup`, password reset) are rate limited far
   more tightly than the rest of the API.
 - Model output is validated against the files actually sent, so a prompt-injected model cannot
@@ -567,6 +586,25 @@ sequenceDiagram
   W->>DB: Transaction: Review (COMPLETED, partial) + ReviewComment rows (inline flag)
 ```
 
+### Mention-gated PR reply & fix flow
+
+```mermaid
+flowchart TD
+  PrComment["Trigger: pull_request_review_comment or PR issue_comment (created)"] --> BotCheck{"isBotSender?"}
+  BotCheck -->|Yes| Ignore["Ignore (prevents bot reply loops)"]
+  BotCheck -->|No| MentionCheck{"parsePrMentionCommand (@revorbit)"}
+  MentionCheck -->|Not tagged| Ignore
+  MentionCheck -->|@revorbit question| ReplyAi["replyEngine.replyToPullRequest (PR commits, diff, thread, context)"]
+  ReplyAi --> PostReply["Reply in review thread or PR conversation with commit SHA"]
+
+  MentionCheck -->|@revorbit fix| CommitCap{"Assert COMMIT_CHANGES & !isFork"}
+  CommitCap -->|Denied or fork PR| AdvisoryReply["Post reply explaining requirement + suggested fix"]
+  CommitCap -->|Allowed| GenPrFix["replyEngine.generatePullRequestFix (full head files)"]
+  GenPrFix --> ValidatePrFix["validateFixFiles (reject unsafe paths)"]
+  ValidatePrFix --> CommitPr["Commit directly to PR head branch"]
+  CommitPr --> ConfirmReply["Reply on PR thread/conversation with new commit SHA"]
+```
+
 ### Issue intelligence & fix proposal flow
 
 ```mermaid
@@ -583,19 +621,26 @@ flowchart TD
   ClaimIssue --> FetchSuspects["Fetch suspectedFiles context from baseBranch"]
   FetchSuspects --> GenFix["issueEngine.generateFix"]
   GenFix --> PathGuard["validateFixFiles (reject traversal, .github/workflows, .env, secrets, lockfiles)"]
-  PathGuard --> CreateBranch["Create branch revorbit/fix-<number> from baseSha"]
+  PathGuard --> CreateBranch["createOrResetBranch revorbit/fix-<number> from baseSha"]
   CreateBranch --> CommitFiles["Commit validated files"]
   CommitFiles --> DraftPR["Open Draft Pull Request for human review"]
-  DraftPR --> UpdateIssue["Persist fixBranch & fixPullNumber on Issue"]
+  DraftPR --> UpdateIssue["Persist status COMPLETED, fixBranch & fixPullNumber on Issue"]
+  UpdateIssue --> IssueComment["Comment on GitHub Issue with PR, branch & commit SHA"]
 ```
 
 Both worker queues run a periodic stale-job recovery sweep (`STALE_REVIEW_TIMEOUT_MS` = 30 min, `STALE_SWEEP_INTERVAL_MS` = 5 min) and drain in-flight jobs on `SIGTERM` / `SIGINT`.
 
-## Infrastructure
+## Infrastructure & deployment
 
-`infrastructure/` contains:
+`infrastructure/docker/` provides two deployment modes:
 
-- `docker/` — a Dockerfile for the worker and a compose file for Postgres, Redis, and the worker.
+- `backend.Dockerfile` + `start-backend.sh` — unified backend image running **embedded Redis** (`127.0.0.1:6379` with AOF persistence and `noeviction`), `apps/api`, and `apps/worker` together in one container. Set `RUN_MIGRATIONS=true` on single-instance deployments to run `prisma migrate deploy` on boot, and leave `REDIS_URL` empty to use the embedded Redis.
+- `docker-compose.yml` — local/container orchestration for `postgres`, standalone `redis` / `worker`, or the all-in-one `backend` service (`docker compose -f infrastructure/docker/docker-compose.yml up -d --build backend`).
+
+### Recommended split deployment (Frontend on Vercel + Backend Container)
+
+- **Frontend (`apps/web`) on Vercel**: Set Root Directory to `apps/web` and configure `NEXT_PUBLIC_API_ORIGIN=https://<your-backend-domain>`.
+- **Backend (`apps/api` + `apps/worker` + embedded Redis)**: Deploy `infrastructure/docker/backend.Dockerfile` to a container host (Render, Railway, Fly.io, Heroku Container, or a VPS) connected to a managed PostgreSQL database (`DATABASE_URL`, e.g. Neon), with `CORS_ORIGIN`, `WEB_ORIGIN`, and `GITHUB_OAUTH_REDIRECT_URI` matching your deployed HTTPS origins.
 
 ## License
 

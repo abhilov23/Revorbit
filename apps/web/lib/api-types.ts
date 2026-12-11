@@ -103,6 +103,7 @@ export interface ReviewDetail {
   id: string;
   pullNumber: number;
   pullTitle: string;
+  headSha?: string;
   repository: string;
   status: ReviewStatus;
   summary: string | null;

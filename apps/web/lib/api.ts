@@ -1,5 +1,6 @@
-const API_ORIGIN =
-  process.env.NEXT_PUBLIC_API_ORIGIN ?? "http://localhost:3000";
+const API_ORIGIN = (
+  process.env.NEXT_PUBLIC_API_ORIGIN ?? "http://localhost:3000"
+).replace(/\/+$/, "");
 const API_PREFIX = "/api/v1";
 
 /**

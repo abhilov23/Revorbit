@@ -45,7 +45,7 @@ const items = [
     icon: History,
     title: "Where can I see review results?",
     content:
-      "Revorbit posts review comments on the GitHub pull request. You can also browse recent reviews, summaries, findings, and suggested fixes in your Revorbit dashboard.",
+      "Revorbit posts review comments on the GitHub pull request and replies when tagged @revorbit (or commits a fix on @revorbit fix when Propose autonomy is enabled). You can also browse reviews, summaries, findings, and suggested fixes in your Revorbit dashboard.",
   },
   {
     icon: UserRound,

@@ -31,11 +31,14 @@ const steps = [
   },
   {
     number: "03",
-    title: "Get feedback on the PR",
+    title: "Get feedback & fixes on the PR",
     description:
-      "When a pull request opens or updates, Revorbit processes it and posts findings with suggested fixes directly on GitHub.",
+      "When a pull request opens or updates, Revorbit posts findings with suggested fixes—and replies or commits fixes when tagged @revorbit on GitHub.",
     icon: MessageSquareCode,
-    details: ["Inline GitHub comments", "Review history in your dashboard"],
+    details: [
+      "Inline comments & @revorbit replies",
+      "Direct @revorbit fix commits (Propose+)",
+    ],
   },
 ];
 

@@ -35,7 +35,7 @@ export function AuthShell({
           aria-label="Revorbit home"
           className="mb-6 inline-flex w-full items-center justify-center gap-2.5"
         >
-          <span className="flex size-10 items-center justify-center rounded-xl bg-primary text-primary-foreground shadow-sm">
+          <span className="flex size-10 items-center justify-center rounded-xl bg-[#09090B] text-[#FAFAFA] ring-1 ring-border/70 shadow-sm">
             <Logo className="size-5" />
           </span>
           <span className="text-lg font-semibold tracking-tight">Revorbit</span>

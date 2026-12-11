@@ -45,7 +45,7 @@ export default function DashboardLayout({
     <div className="min-h-screen bg-muted/30 text-foreground lg:flex">
       <aside className="hidden w-64 shrink-0 flex-col border-r bg-background lg:flex">
         <Link href="/dashboard" className="flex h-20 items-center gap-3 px-7">
-          <span className="flex size-9 items-center justify-center rounded-xl bg-primary text-primary-foreground">
+          <span className="flex size-9 items-center justify-center rounded-xl bg-[#09090B] text-[#FAFAFA] ring-1 ring-border/70">
             <Logo className="size-5" />
           </span>
           <span className="text-lg font-semibold tracking-tight">Revorbit</span>
@@ -103,7 +103,7 @@ export default function DashboardLayout({
                 href="/dashboard"
                 className="flex items-center gap-2 lg:hidden"
               >
-                <span className="flex size-8 items-center justify-center rounded-lg bg-primary text-primary-foreground">
+                <span className="flex size-8 items-center justify-center rounded-lg bg-[#09090B] text-[#FAFAFA] ring-1 ring-border/70">
                   <Logo className="size-4" />
                 </span>
                 <span className="font-semibold">Revorbit</span>

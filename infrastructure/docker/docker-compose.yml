@@ -31,6 +31,27 @@ services:
       timeout: 5s
       retries: 10
 
+  backend:
+    build:
+      context: ../..
+      dockerfile: infrastructure/docker/backend.Dockerfile
+    container_name: revorbit-backend
+    env_file:
+      - ../../.env
+    environment:
+      REDIS_URL: ""
+      REDIS_HOST: 127.0.0.1
+      REDIS_PORT: 6379
+      EMBEDDED_REDIS: "true"
+    ports:
+      - "3000:3000"
+    volumes:
+      - revorbit-backend-redis-data:/data/redis
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
   worker:
     build:
       context: ../..
@@ -46,3 +67,4 @@ services:
 volumes:
   revorbit-postgres-data:
   revorbit-redis-data:
+  revorbit-backend-redis-data:

@@ -17,6 +17,7 @@ import type {
   IssueCommentEvent,
   IssueEvent,
   PullRequestEvent,
+  PullRequestReviewCommentEvent,
 } from "./github.service";
 
 const webhook = createWebhook(env.GITHUB_WEBHOOK_SECRET);
@@ -103,7 +104,17 @@ class GitHubController {
     }
 
     if (event === GITHUB_EVENTS.ISSUE_COMMENT) {
-      return githubService.handleIssueComment(body as IssueCommentEvent);
+      return githubService.handleIssueComment(
+        body as IssueCommentEvent,
+        delivery,
+      );
+    }
+
+    if (event === GITHUB_EVENTS.PULL_REQUEST_REVIEW_COMMENT) {
+      return githubService.handlePullRequestReviewComment(
+        body as PullRequestReviewCommentEvent,
+        delivery,
+      );
     }
 
     if (event === GITHUB_EVENTS.INSTALLATION) {

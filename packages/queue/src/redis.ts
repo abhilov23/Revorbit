@@ -15,15 +15,21 @@ export function createRedis(config: RedisConnectionConfig): IORedis {
   };
 
   if (config.url) {
-    return new IORedis(config.url, baseOptions);
+    const useTls = config.tls || config.url.startsWith("rediss://");
+
+    return new IORedis(config.url, {
+      ...baseOptions,
+      ...(useTls ? { tls: { rejectUnauthorized: false } } : {}),
+    });
   }
 
   return new IORedis({
     ...baseOptions,
-    ...(config.host ? { host: config.host, port: config.port } : {}),
+    ...(config.host ? { host: config.host } : {}),
+    ...(config.port ? { port: config.port } : {}),
     ...(config.username ? { username: config.username } : {}),
     ...(config.password ? { password: config.password } : {}),
-    ...(config.tls ? { tls: {} } : {}),
+    ...(config.tls ? { tls: { rejectUnauthorized: false } } : {}),
   });
 }
 

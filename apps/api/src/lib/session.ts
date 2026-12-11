@@ -1,8 +1,9 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { createId } from "@paralleldrive/cuid2";
-import { createRedis, type Redis } from "@revorbit/queue";
+import type { Redis } from "@revorbit/queue";
 
-import { env, redisConfig } from "@/config/env";
+import { env } from "@/config/env";
+import { getRedis } from "@/lib/redis";
 
 export interface SessionStore {
   create(userId: string): Promise<string>;
@@ -135,6 +136,4 @@ export function createSessionStore(redis: Redis): SessionStore {
   };
 }
 
-const redis = createRedis(redisConfig);
-
-export const sessionStore = createSessionStore(redis);
+export const sessionStore = createSessionStore(getRedis());

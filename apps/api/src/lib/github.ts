@@ -7,7 +7,7 @@ import { env } from "@/config/env";
 
 export const github = createGithubApp({
   appId: env.GITHUB_APP_ID,
-  privateKey: env.GITHUB_PRIVATE_KEY ?? getPrivateKeyFromFile(),
+  privateKey: env.GITHUB_PRIVATE_KEY?.trim() || getPrivateKeyFromFile(),
 });
 
 function getPrivateKeyFromFile(): string {

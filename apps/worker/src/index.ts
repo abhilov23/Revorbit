@@ -1,6 +1,7 @@
 import {
   createAiClient,
   createIssueEngine,
+  createReplyEngine,
   createReviewEngine,
   validateFixFiles,
 } from "@revorbit/ai";
@@ -19,6 +20,8 @@ import fs from "node:fs";
 import {
   formatReviewSummary,
   hasCapability,
+  isBotSender,
+  parsePrMentionCommand,
   REVIEW_STATUS,
   resolveRepoPath,
 } from "@revorbit/shared";
@@ -27,6 +30,7 @@ import type {
   AnalyzeIssueRequest,
   GenerateFixRequest,
   IssueAnalysis,
+  PrReplyRequest,
   ReviewRequest,
   ReviewResult,
 } from "@revorbit/shared";
@@ -50,7 +54,7 @@ function getPrivateKeyFromFile(): string {
 
 const github = createGithubApp({
   appId: env.GITHUB_APP_ID,
-  privateKey: env.GITHUB_PRIVATE_KEY ?? getPrivateKeyFromFile(),
+  privateKey: env.GITHUB_PRIVATE_KEY?.trim() || getPrivateKeyFromFile(),
 });
 
 const aiClient = createAiClient({
@@ -75,6 +79,7 @@ const reviewEngine = createReviewEngine({
 });
 
 const issueEngine = createIssueEngine({ aiClient });
+const replyEngine = createReplyEngine({ aiClient });
 
 function assertCapability(
   autonomy: Parameters<typeof hasCapability>[0],
@@ -462,106 +467,432 @@ async function processIssueFix(data: GenerateFixRequest): Promise<void> {
     return;
   }
 
-  const issue = await github.getIssue(
-    data.repository.installationId,
-    data.repository.owner,
-    data.repository.name,
-    data.issue.number,
-  );
-
-  const baseBranch = await resolveBaseBranch(data);
-
-  // A fix must see the files it is about to rewrite, so the analysis' suspect
-  // list becomes the seed set rather than a whole-repository listing.
-  const issueContext = await github.getRepositoryContext(
-    data.repository.installationId,
-    data.repository.owner,
-    data.repository.name,
-    baseBranch,
-    data.analysis.suspectedFiles,
-    { excludeSeeds: false, maxFiles: 20, maxTotalBytes: 120_000 },
-  );
-
-  const fix = await issueEngine.generateFix(
-    { number: issue.number, title: issue.title, body: issue.body },
-    data.analysis as IssueAnalysis,
-    issueContext,
-    { model: data.model, maxTokens: data.configuration.maxTokens },
-  );
-
-  // The model controls these paths, and the result may be merged by a human.
-  // Anything unsafe is dropped here, before the branch is touched.
-  const { accepted, rejected } = validateFixFiles(fix.files);
-
-  if (rejected.length > 0) {
-    logger.warn({ issueId: data.issueId, rejected }, "fix.paths_rejected");
-  }
-
-  if (accepted.length === 0) {
-    throw new Error(
-      `Issue fix produced no writable files (rejected: ${
-        rejected.map((entry) => `${entry.path} — ${entry.reason}`).join("; ") ||
-        "none returned"
-      })`,
+  try {
+    const issue = await github.getIssue(
+      data.repository.installationId,
+      data.repository.owner,
+      data.repository.name,
+      data.issue.number,
     );
+
+    const baseBranch = await resolveBaseBranch(data);
+
+    // A fix must see the files it is about to rewrite, so the analysis' suspect
+    // list becomes the seed set rather than a whole-repository listing.
+    const issueContext = await github.getRepositoryContext(
+      data.repository.installationId,
+      data.repository.owner,
+      data.repository.name,
+      baseBranch,
+      data.analysis.suspectedFiles,
+      { excludeSeeds: false, maxFiles: 20, maxTotalBytes: 120_000 },
+    );
+
+    const fix = await issueEngine.generateFix(
+      { number: issue.number, title: issue.title, body: issue.body },
+      data.analysis as IssueAnalysis,
+      issueContext,
+      { model: data.model, maxTokens: data.configuration.maxTokens },
+    );
+
+    // The model controls these paths, and the result may be merged by a human.
+    // Anything unsafe is dropped here, before the branch is touched.
+    const { accepted, rejected } = validateFixFiles(fix.files);
+
+    if (rejected.length > 0) {
+      logger.warn({ issueId: data.issueId, rejected }, "fix.paths_rejected");
+    }
+
+    if (accepted.length === 0) {
+      throw new Error(
+        `Issue fix produced no writable files (rejected: ${
+          rejected
+            .map((entry) => `${entry.path} — ${entry.reason}`)
+            .join("; ") || "none returned"
+        })`,
+      );
+    }
+
+    const baseSha = await github.getRefSha(
+      data.repository.installationId,
+      data.repository.owner,
+      data.repository.name,
+      baseBranch,
+    );
+
+    const branch = `revorbit/fix-${issue.number}`;
+
+    await github.createOrResetBranch(
+      data.repository.installationId,
+      data.repository.owner,
+      data.repository.name,
+      branch,
+      baseSha,
+    );
+
+    const commitSha = await github.commitFiles(
+      data.repository.installationId,
+      data.repository.owner,
+      data.repository.name,
+      branch,
+      fix.commitMessage,
+      accepted,
+    );
+
+    // The pull request is opened as a draft so a human reviews the proposal
+    // before it can merge.
+    const pullNumber = await github.createPullRequest(
+      data.repository.installationId,
+      data.repository.owner,
+      data.repository.name,
+      {
+        title: fix.summary,
+        head: branch,
+        base: baseBranch,
+        body: [
+          fix.explanation,
+          "",
+          `Proposed fix for #${issue.number} in commit \`${commitSha.slice(0, 7)}\`.`,
+          "",
+          "Opened by Revorbit as a draft for human review.",
+        ].join("\n"),
+        draft: true,
+      },
+    );
+
+    await prisma.issue.update({
+      where: { id: data.issueId },
+      data: {
+        status: "COMPLETED",
+        fixBranch: branch,
+        fixPullNumber: pullNumber,
+      },
+    });
+
+    if (assertCapability(autonomy, "COMMENT", context)) {
+      await github
+        .createIssueComment(
+          data.repository.installationId,
+          data.repository.owner,
+          data.repository.name,
+          issue.number,
+          `Opened draft PR #${pullNumber} on branch \`${branch}\` (commit \`${commitSha.slice(0, 7)}\`) to address #${issue.number}. Tag \`@revorbit\` on the PR if you want follow-up explanations.`,
+        )
+        .catch((commentError) => {
+          logger.warn(
+            {
+              issueId: data.issueId,
+              errorMessage:
+                commentError instanceof Error
+                  ? commentError.message
+                  : String(commentError),
+            },
+            "Failed to post fix notification comment on issue",
+          );
+        });
+    }
+
+    logger.info(
+      { issueId: data.issueId, branch, pullNumber, commitSha },
+      "Issue fix proposed",
+    );
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+
+    logger.error(
+      { issueId: data.issueId, errorMessage: message },
+      "Issue fix failed",
+    );
+
+    await prisma.issue.update({
+      where: { id: data.issueId },
+      data: { status: "FAILED", errorMessage: message.slice(0, 1000) },
+    });
+
+    throw error;
+  }
+}
+
+function appendCommitRef(reply: string, commitSha: string): string {
+  const shortSha = commitSha.slice(0, 7);
+  if (reply.includes(shortSha)) {
+    return reply;
   }
 
-  const baseSha = await github.getRefSha(
-    data.repository.installationId,
-    data.repository.owner,
-    data.repository.name,
-    baseBranch,
-  );
+  return `${reply}\n\n_Commit: \`${shortSha}\`_`;
+}
 
-  const branch = `revorbit/fix-${issue.number}`;
+async function loadFullFileContext(
+  repository: { installationId: number; owner: string; name: string },
+  ref: string,
+  seedPaths: string[],
+) {
+  try {
+    return await github.getRepositoryContext(
+      repository.installationId,
+      repository.owner,
+      repository.name,
+      ref,
+      seedPaths,
+      { excludeSeeds: false, maxFiles: 20, maxTotalBytes: 120_000 },
+    );
+  } catch (error) {
+    logger.warn(
+      {
+        repository: `${repository.owner}/${repository.name}`,
+        errorMessage: error instanceof Error ? error.message : String(error),
+      },
+      "full_file_context_unavailable",
+    );
 
-  await github.createBranch(
-    data.repository.installationId,
-    data.repository.owner,
-    data.repository.name,
-    branch,
-    baseSha,
-  );
+    return [];
+  }
+}
 
-  await github.commitFiles(
-    data.repository.installationId,
-    data.repository.owner,
-    data.repository.name,
-    branch,
-    fix.commitMessage,
-    accepted,
-  );
+async function processPrReply(data: PrReplyRequest): Promise<void> {
+  const { installationId, owner, name } = data.repository;
+  const logContext = {
+    pullRequestNumber: data.pullRequestNumber,
+    commentId: data.commentId,
+    kind: data.kind,
+  };
 
-  // The pull request is opened as a draft so a human reviews the proposal
-  // before it can merge.
-  const pullNumber = await github.createPullRequest(
-    data.repository.installationId,
-    data.repository.owner,
-    data.repository.name,
-    {
-      title: fix.summary,
-      head: branch,
-      base: baseBranch,
-      body: [
+  if (!assertCapability(data.configuration.autonomy, "COMMENT", logContext)) {
+    return;
+  }
+
+  const [pullRequest, files, commits] = await Promise.all([
+    github.getPullRequest(installationId, owner, name, data.pullRequestNumber),
+    github.getPullRequestFiles(
+      installationId,
+      owner,
+      name,
+      data.pullRequestNumber,
+    ),
+    github.listPullRequestCommits(
+      installationId,
+      owner,
+      name,
+      data.pullRequestNumber,
+    ),
+  ]);
+
+  const changed = files.slice(0, data.maxFiles);
+  let commentBody = "";
+  let targetCommitId = pullRequest.headSha;
+  let seedPaths = changed.map((file) => file.filename);
+  let targetComment:
+    | {
+        path: string;
+        line: number | null;
+        commitId: string;
+        diffHunk: string;
+        thread: Array<{ author: string; body: string }>;
+      }
+    | undefined;
+  let postReply: (body: string) => Promise<void>;
+
+  if (data.kind === "review_comment") {
+    const target = await github.getPullRequestReviewComment(
+      installationId,
+      owner,
+      name,
+      data.commentId,
+    );
+
+    if (isBotSender(target.author)) {
+      logger.info(logContext, "pr_reply.skipped_bot_author");
+      return;
+    }
+
+    commentBody = target.body;
+    targetCommitId = target.commitId || pullRequest.headSha;
+    seedPaths = [
+      target.path,
+      ...changed.map((file) => file.filename).filter((p) => p !== target.path),
+    ];
+
+    const allComments = await github.listPullRequestReviewComments(
+      installationId,
+      owner,
+      name,
+      data.pullRequestNumber,
+    );
+
+    const rootId = target.inReplyToId ?? target.id;
+    const thread = allComments
+      .filter((entry) => entry.id === rootId || entry.inReplyToId === rootId)
+      .map((entry) => ({
+        author: entry.author.login,
+        body: entry.body,
+      }));
+
+    targetComment = {
+      path: target.path,
+      line: target.line ?? target.originalLine,
+      commitId: target.commitId,
+      diffHunk: target.diffHunk,
+      thread:
+        thread.length > 0
+          ? thread
+          : [{ author: target.author.login, body: target.body }],
+    };
+
+    postReply = (body: string) =>
+      github.replyToReviewComment(
+        installationId,
+        owner,
+        name,
+        data.pullRequestNumber,
+        rootId,
+        body,
+      );
+  } else {
+    const comment = await github.getIssueComment(
+      installationId,
+      owner,
+      name,
+      data.commentId,
+    );
+
+    if (isBotSender(comment.author)) {
+      logger.info(logContext, "pr_reply.skipped_bot_author");
+      return;
+    }
+
+    commentBody = comment.body;
+    postReply = (body: string) =>
+      github.createIssueComment(
+        installationId,
+        owner,
+        name,
+        data.pullRequestNumber,
+        body,
+      );
+  }
+
+  const mention = parsePrMentionCommand(commentBody);
+  if (!mention.mentioned) {
+    logger.info(logContext, "pr_reply.skipped_no_mention");
+    return;
+  }
+
+  const modelOptions = {
+    model: data.model,
+    maxTokens: data.configuration.maxTokens,
+    configuration: data.configuration,
+  };
+
+  const postAdvisoryReply = async (prefix?: string) => {
+    const context = await loadRepositoryContext(
+      { installationId, owner, name },
+      pullRequest.headSha,
+      seedPaths,
+    );
+
+    const { reply } = await replyEngine.replyToPullRequest(
+      {
+        pullRequest,
+        instruction: mention.instruction,
+        commits,
+        files: changed,
+        context,
+        targetComment,
+      },
+      modelOptions,
+    );
+
+    const body = prefix ? `${prefix}\n\n${reply}` : reply;
+    await postReply(appendCommitRef(body, targetCommitId));
+  };
+
+  if (mention.wantsFix) {
+    if (
+      !assertCapability(
+        data.configuration.autonomy,
+        "COMMIT_CHANGES",
+        logContext,
+      )
+    ) {
+      await postAdvisoryReply(
+        `> **Note:** Committing fixes directly to a PR requires **Propose** or **Autonomous** autonomy in repository settings (currently \`${data.configuration.autonomy}\`).`,
+      );
+      logger.info(logContext, "pr_fix.skipped_insufficient_autonomy");
+      return;
+    }
+
+    if (pullRequest.isFork) {
+      await postAdvisoryReply(
+        `> **Note:** This PR comes from an external fork, so Revorbit cannot push commits to its branch directly.`,
+      );
+      logger.info(logContext, "pr_fix.skipped_fork_pr");
+      return;
+    }
+
+    const fullContext = await loadFullFileContext(
+      { installationId, owner, name },
+      pullRequest.headSha,
+      seedPaths,
+    );
+
+    const fix = await replyEngine.generatePullRequestFix(
+      {
+        pullRequest,
+        instruction: mention.instruction,
+        commits,
+        files: changed,
+        context: fullContext,
+        targetComment,
+      },
+      modelOptions,
+    );
+
+    const { accepted, rejected } = validateFixFiles(fix.files);
+    if (rejected.length > 0) {
+      logger.warn({ ...logContext, rejected }, "pr_fix.paths_rejected");
+    }
+
+    if (accepted.length === 0) {
+      await postReply(
+        appendCommitRef(
+          `Could not commit a fix automatically because no writable paths passed validation (${rejected.map((r) => `\`${r.path}\`: ${r.reason}`).join("; ") || "no files returned"}).`,
+          targetCommitId,
+        ),
+      );
+      return;
+    }
+
+    const commitSha = await github.commitFiles(
+      installationId,
+      owner,
+      name,
+      pullRequest.headRef,
+      fix.commitMessage,
+      accepted,
+    );
+
+    const fileList = accepted.map((file) => `- \`${file.path}\``).join("\n");
+    await postReply(
+      [
+        `Committed fix in \`${commitSha.slice(0, 7)}\` on branch \`${pullRequest.headRef}\`: **${fix.summary}**`,
+        "",
         fix.explanation,
         "",
-        `Proposed fix for #${issue.number}.`,
-        "",
-        "Opened by Revorbit as a draft for human review.",
+        "Updated files:",
+        fileList,
       ].join("\n"),
-      draft: true,
-    },
-  );
+    );
 
-  await prisma.issue.update({
-    where: { id: data.issueId },
-    data: { fixBranch: branch, fixPullNumber: pullNumber },
-  });
+    logger.info(
+      { ...logContext, branch: pullRequest.headRef, commitSha },
+      "PR fix committed",
+    );
+    return;
+  }
 
-  logger.info(
-    { issueId: data.issueId, branch, pullNumber },
-    "Issue fix proposed",
-  );
+  await postAdvisoryReply();
+
+  logger.info(logContext, "PR reply posted");
 }
 
 /**
@@ -617,6 +948,7 @@ async function main() {
   const reviewWorker = createReviewsWorker({
     connection,
     processor: processReview,
+    onReply: processPrReply,
     concurrency: env.WORKER_CONCURRENCY,
   });
 

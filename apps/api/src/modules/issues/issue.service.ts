@@ -2,11 +2,11 @@ import { Prisma, prisma } from "@revorbit/database";
 import { hasCapability } from "@revorbit/shared";
 
 import { ConflictError, ForbiddenError, NotFoundError } from "@/errors";
-import { createIssuesQueue, createRedis } from "@revorbit/queue";
+import { createIssuesQueue } from "@revorbit/queue";
 
-import { redisConfig } from "@/config/env";
+import { getRedis } from "@/lib/redis";
 
-const issuesQueue = createIssuesQueue(createRedis(redisConfig));
+const issuesQueue = createIssuesQueue(getRedis());
 
 function ownedBy(userId: string) {
   return { repository: { installation: { userId } } };

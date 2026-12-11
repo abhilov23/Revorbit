@@ -69,9 +69,9 @@ export const AUTONOMY_LABELS: Record<AutonomyLevel, string> = {
 export const AUTONOMY_DESCRIPTIONS: Record<AutonomyLevel, string> = {
   OBSERVE: "Analyses and stores findings. Nothing is written back to GitHub.",
   SUGGEST:
-    "Analyses and posts review comments. Repository code is never modified.",
+    "Analyses, posts review comments, and replies when tagged @revorbit. Code is never modified.",
   PROPOSE:
-    "May open a fix branch and a draft pull request for a human to review.",
+    "Opens draft fix PRs for issues and commits fixes to PR branches when tagged @revorbit fix.",
   AUTONOMOUS:
     "Everything Propose allows, plus blocking reviews that change merge state.",
 };

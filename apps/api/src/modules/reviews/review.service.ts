@@ -68,6 +68,7 @@ class ReviewService {
       id: review.id,
       pullNumber: review.pullNumber,
       pullTitle: review.pullTitle,
+      headSha: review.headSha,
       repository: review.repository.fullName,
       status: review.status,
       summary: review.summary,

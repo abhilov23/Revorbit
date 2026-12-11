@@ -5,6 +5,7 @@ export const QUEUES = {
 
 export const REVIEW_JOB = {
   PROCESS: "process-review",
+  REPLY: "reply-pr-comment",
 } as const;
 
 export const ISSUE_JOB = {

@@ -5,6 +5,7 @@ import {
   REVIEW_JOB,
   type AnalyzeIssueRequest,
   type GenerateFixRequest,
+  type PrReplyRequest,
   type ReviewRequest,
 } from "@revorbit/shared";
 
@@ -56,7 +57,9 @@ async function addReplacingJob<T>(
 }
 
 export function createReviewsQueue(connection: Redis) {
-  const queue = new Queue<ReviewRequest>(QUEUES.REVIEWS, { connection });
+  const queue = new Queue<ReviewRequest | PrReplyRequest>(QUEUES.REVIEWS, {
+    connection,
+  });
 
   async function enqueue(data: ReviewRequest) {
     await addReplacingJob(
@@ -67,9 +70,19 @@ export function createReviewsQueue(connection: Redis) {
     );
   }
 
+  async function enqueueReply(data: PrReplyRequest) {
+    await addReplacingJob(
+      queue,
+      REVIEW_JOB.REPLY,
+      data,
+      `pr-reply-${data.commentId}`,
+    );
+  }
+
   return {
     queue,
     enqueue,
+    enqueueReply,
   };
 }
 
@@ -78,6 +91,7 @@ export type ReviewsQueue = ReturnType<typeof createReviewsQueue>;
 export interface CreateReviewsWorkerOptions {
   connection: Redis;
   processor: (data: ReviewRequest) => Promise<void>;
+  onReply?: (data: PrReplyRequest) => Promise<void>;
   /** Jobs processed in parallel. Defaults to 1 (BullMQ's own default). */
   concurrency?: number;
 }
@@ -85,12 +99,20 @@ export interface CreateReviewsWorkerOptions {
 export function createReviewsWorker({
   connection,
   processor,
+  onReply,
   concurrency = 1,
 }: CreateReviewsWorkerOptions) {
-  return new Worker<ReviewRequest>(
+  return new Worker<ReviewRequest | PrReplyRequest>(
     QUEUES.REVIEWS,
     async (job) => {
-      await processor(job.data);
+      if (job.name === REVIEW_JOB.REPLY) {
+        if (onReply) {
+          await onReply(job.data as PrReplyRequest);
+        }
+        return;
+      }
+
+      await processor(job.data as ReviewRequest);
     },
     {
       connection,

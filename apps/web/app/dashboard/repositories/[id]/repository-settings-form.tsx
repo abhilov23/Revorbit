@@ -253,7 +253,12 @@ export function RepositorySettingsForm({
           <CardTitle>Autonomy</CardTitle>
           <CardDescription>
             How much authority Revorbit has over this repository. Every GitHub
-            write is checked against this before it happens.
+            write is checked against this before it happens — Propose and
+            Autonomous permit{" "}
+            <code className="rounded bg-muted px-1 py-0.5 text-xs">
+              @revorbit fix
+            </code>{" "}
+            commits on PRs as well as issue draft PRs.
           </CardDescription>
         </CardHeader>
         <CardContent className="grid gap-3 border-t py-5 sm:grid-cols-2">

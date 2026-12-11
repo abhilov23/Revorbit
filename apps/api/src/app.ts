@@ -25,10 +25,18 @@ app.use("*", bodyLimitMiddleware);
 // without consuming a slot in the caller's budget.
 app.use("*", csrfProtection);
 app.use("*", idempotency);
+const corsOrigin = (() => {
+  try {
+    return new URL(env.CORS_ORIGIN).origin;
+  } catch {
+    return env.CORS_ORIGIN;
+  }
+})();
+
 app.use(
   "*",
   cors({
-    origin: env.CORS_ORIGIN,
+    origin: corsOrigin,
     credentials: true,
     // `Idempotency-Key` must be listed here or the browser rejects the
     // preflight and blocks every mutating request before it is sent.
