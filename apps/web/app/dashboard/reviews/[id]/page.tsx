@@ -89,29 +89,6 @@ export default function ReviewDetailPage() {
             Back to review history
           </Button>
         </div>
-        <section className="rounded-2xl border bg-muted/30 px-5 py-5">
-          <div className="flex items-start gap-3">
-            <MessageSquareCode className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-            <div>
-              <p className="text-sm font-medium">Follow-ups &amp; PR fixes</p>
-              <p className="mt-1 text-sm leading-6 text-muted-foreground">
-                Tag{" "}
-                <code className="rounded bg-muted px-1 py-0.5 text-xs">
-                  @revorbit
-                </code>{" "}
-                in any GitHub PR comment or review thread to ask questions about
-                a commit. Tag{" "}
-                <code className="rounded bg-muted px-1 py-0.5 text-xs">
-                  @revorbit fix
-                </code>{" "}
-                to commit a fix directly to the PR branch (requires{" "}
-                <span className="font-medium text-foreground">Propose</span> or{" "}
-                <span className="font-medium text-foreground">Autonomous</span>{" "}
-                autonomy).
-              </p>
-            </div>
-          </div>
-        </section>
       </main>
     );
   }
@@ -120,29 +97,6 @@ export default function ReviewDetailPage() {
     return (
       <main className="mx-auto max-w-5xl px-5 py-10 sm:px-8">
         <div className="h-48 animate-pulse rounded-2xl bg-muted" />
-        <section className="rounded-2xl border bg-muted/30 px-5 py-5">
-          <div className="flex items-start gap-3">
-            <MessageSquareCode className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-            <div>
-              <p className="text-sm font-medium">Follow-ups &amp; PR fixes</p>
-              <p className="mt-1 text-sm leading-6 text-muted-foreground">
-                Tag{" "}
-                <code className="rounded bg-muted px-1 py-0.5 text-xs">
-                  @revorbit
-                </code>{" "}
-                in any GitHub PR comment or review thread to ask questions about
-                a commit. Tag{" "}
-                <code className="rounded bg-muted px-1 py-0.5 text-xs">
-                  @revorbit fix
-                </code>{" "}
-                to commit a fix directly to the PR branch (requires{" "}
-                <span className="font-medium text-foreground">Propose</span> or{" "}
-                <span className="font-medium text-foreground">Autonomous</span>{" "}
-                autonomy).
-              </p>
-            </div>
-          </div>
-        </section>
       </main>
     );
 

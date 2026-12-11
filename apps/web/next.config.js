@@ -1,3 +1,5 @@
+import process from "node:process";
+
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   images: {
@@ -19,6 +21,19 @@ const nextConfig = {
         hostname: "avatars.githubusercontent.com",
       },
     ],
+  },
+  async rewrites() {
+    const target = process.env.API_PROXY_TARGET?.replace(/\/+$/, "");
+    if (!target) {
+      return [];
+    }
+
+    return [
+      {
+        source: "/api/v1/:path*",
+        destination: `${target}/api/v1/:path*`,
+      },
+    ];
   },
 };
 

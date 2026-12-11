@@ -639,7 +639,7 @@ Both worker queues run a periodic stale-job recovery sweep (`STALE_REVIEW_TIMEOU
 
 ### Recommended split deployment (Frontend on Vercel + Backend Container)
 
-- **Frontend (`apps/web`) on Vercel**: Set Root Directory to `apps/web` and configure `NEXT_PUBLIC_API_ORIGIN=https://<your-backend-domain>`.
+- **Frontend (`apps/web`) on Vercel**: Set Root Directory to `apps/web`. For first-party cookies across browsers (recommended), set `NEXT_PUBLIC_USE_API_PROXY=true`, `API_PROXY_TARGET=https://<your-backend-domain>`, and set `GITHUB_OAUTH_REDIRECT_URI=https://<your-vercel-domain>/api/v1/auth/github/callback` (matching your GitHub App's Callback URL). Alternatively, call the backend directly by setting `NEXT_PUBLIC_API_ORIGIN=https://<your-backend-domain>`.
 - **Backend (`apps/api` + `apps/worker` + embedded Redis)**: Deploy `infrastructure/docker/backend.Dockerfile` to a container host (Render, Railway, Fly.io, Heroku Container, or a VPS) connected to a managed PostgreSQL database (`DATABASE_URL`, e.g. Neon), with `CORS_ORIGIN`, `WEB_ORIGIN`, and `GITHUB_OAUTH_REDIRECT_URI` matching your deployed HTTPS origins.
 
 ## License

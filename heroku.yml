@@ -1,0 +1,7 @@
+build:
+  docker:
+    web: infrastructure/docker/backend.Dockerfile
+release:
+  image: web
+  command:
+    - pnpm --filter @revorbit/database exec prisma migrate deploy

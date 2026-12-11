@@ -20,8 +20,14 @@ class GithubOAuthController {
   async callback(c: AppContext) {
     const code = c.req.query("code");
     const state = c.req.query("state");
+    const oauthError = c.req.query("error");
 
-    const fail = () => c.redirect(`${env.WEB_ORIGIN}/login?error=oauth_failed`);
+    const fail = (reason = "oauth_failed") =>
+      c.redirect(`${env.WEB_ORIGIN}/login?error=${encodeURIComponent(reason)}`);
+
+    if (oauthError === "access_denied") {
+      return fail("oauth_cancelled");
+    }
 
     if (!code || !state) {
       return fail();

@@ -20,6 +20,8 @@ export interface GithubOAuthResult {
   sessionId: string;
 }
 
+const GITHUB_USER_AGENT = "Revorbit";
+
 class GithubOAuthService {
   getAuthorizeUrl(state: string): string {
     const url = new URL("https://github.com/login/oauth/authorize");
@@ -40,23 +42,32 @@ class GithubOAuthService {
         headers: {
           "Content-Type": "application/json",
           Accept: "application/json",
+          "User-Agent": GITHUB_USER_AGENT,
         },
         body: JSON.stringify({
           client_id: env.GITHUB_CLIENT_ID,
           client_secret: env.GITHUB_CLIENT_SECRET,
+          redirect_uri: env.GITHUB_OAUTH_REDIRECT_URI,
           code,
         }),
       },
     );
 
+    if (!response.ok) {
+      throw new AuthenticationError(
+        `GitHub OAuth token exchange failed with status ${response.status}`,
+      );
+    }
+
     const data = (await response.json()) as {
       access_token?: string;
       error?: string;
+      error_description?: string;
     };
 
     if (!data.access_token) {
       throw new AuthenticationError(
-        `GitHub OAuth failed: ${data.error ?? "unknown error"}`,
+        `GitHub OAuth failed: ${data.error_description ?? data.error ?? "unknown error"}`,
       );
     }
 
@@ -64,42 +75,69 @@ class GithubOAuthService {
   }
 
   private async fetchUser(accessToken: string): Promise<GithubOAuthUser> {
-    const userResponse = await fetch("https://api.github.com/user", {
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        Accept: "application/json",
-      },
-    });
-
-    const user = (await userResponse.json()) as {
-      id: number;
-      login: string;
-      name: string | null;
-      email: string | null;
-      avatar_url: string | null;
+    const headers = {
+      Authorization: `Bearer ${accessToken}`,
+      Accept: "application/json",
+      "User-Agent": GITHUB_USER_AGENT,
     };
 
-    let email = user.email;
+    const userResponse = await fetch("https://api.github.com/user", {
+      headers,
+    });
+
+    if (!userResponse.ok) {
+      throw new AuthenticationError(
+        `GitHub profile fetch failed with status ${userResponse.status}`,
+      );
+    }
+
+    const user = (await userResponse.json()) as {
+      id?: number;
+      login?: string;
+      name?: string | null;
+      email?: string | null;
+      avatar_url?: string | null;
+    };
+
+    if (typeof user.id !== "number" || typeof user.login !== "string") {
+      throw new AuthenticationError(
+        "GitHub profile response missing id or login",
+      );
+    }
+
+    let email = user.email ?? null;
     let emailVerified = false;
 
     if (!email) {
       const emailsResponse = await fetch("https://api.github.com/user/emails", {
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-          Accept: "application/json",
-        },
+        headers,
       });
 
-      const emails = (await emailsResponse.json()) as Array<{
-        email: string;
-        primary: boolean;
-        verified: boolean;
-      }>;
+      if (emailsResponse.ok) {
+        const emails = (await emailsResponse.json()) as unknown;
 
-      const chosen = emails.find((entry) => entry.primary) ?? emails[0] ?? null;
+        if (Array.isArray(emails)) {
+          const typedEmails = emails as Array<{
+            email?: string;
+            primary?: boolean;
+            verified?: boolean;
+          }>;
+          const chosen =
+            typedEmails.find((entry) => entry.primary) ??
+            typedEmails[0] ??
+            null;
 
-      email = chosen?.email ?? null;
-      emailVerified = chosen?.verified ?? false;
+          email = chosen?.email ?? null;
+          emailVerified = Boolean(chosen?.verified);
+        }
+      } else {
+        // GitHub Apps without the "Email addresses: Read-only" account permission
+        // return 403 here; login should still succeed without an email address.
+        logger.warn(
+          { status: emailsResponse.status },
+          "oauth.emails.unavailable",
+        );
+      }
     } else {
       // `/user` returning an address means GitHub already treats it as the
       // account's own.
@@ -112,7 +150,7 @@ class GithubOAuthService {
       name: user.name ?? user.login,
       email,
       emailVerified,
-      avatarUrl: user.avatar_url,
+      avatarUrl: user.avatar_url ?? null,
     };
   }
 
@@ -158,23 +196,47 @@ class GithubOAuthService {
     }
 
     if (!user) {
+      const emailAvailable =
+        oauthUser.email && oauthUser.emailVerified
+          ? !(await prisma.user.findUnique({
+              where: { email: oauthUser.email },
+              select: { id: true },
+            }))
+          : false;
+
       user = await prisma.user.create({
         data: {
           githubId: oauthUser.id,
           login: oauthUser.login,
           name: oauthUser.name ?? oauthUser.login,
-          email: oauthUser.email,
+          ...(emailAvailable ? { email: oauthUser.email } : {}),
           avatarUrl: oauthUser.avatarUrl,
         },
       });
     } else {
+      let emailUpdate: { email: string } | Record<string, never> = {};
+
+      if (
+        oauthUser.email &&
+        oauthUser.emailVerified &&
+        oauthUser.email !== user.email
+      ) {
+        const owner = await prisma.user.findUnique({
+          where: { email: oauthUser.email },
+          select: { id: true },
+        });
+        if (!owner) {
+          emailUpdate = { email: oauthUser.email };
+        }
+      }
+
       user = await prisma.user.update({
         where: { id: user.id },
         data: {
           login: oauthUser.login,
-          name: oauthUser.name ?? oauthUser.login,
-          email: oauthUser.email,
-          avatarUrl: oauthUser.avatarUrl,
+          ...(user.name ? {} : { name: oauthUser.name ?? oauthUser.login }),
+          ...emailUpdate,
+          avatarUrl: oauthUser.avatarUrl ?? user.avatarUrl,
         },
       });
     }

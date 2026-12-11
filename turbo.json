@@ -1,7 +1,13 @@
 {
   "$schema": "https://turborepo.dev/schema.json",
   "ui": "tui",
-  "globalEnv": ["NODE_ENV", "VERCEL"],
+  "globalEnv": [
+    "NODE_ENV",
+    "VERCEL",
+    "NEXT_PUBLIC_API_ORIGIN",
+    "NEXT_PUBLIC_USE_API_PROXY",
+    "API_PROXY_TARGET"
+  ],
   "tasks": {
     "build": {
       "dependsOn": ["^build"],

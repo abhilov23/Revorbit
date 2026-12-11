@@ -22,6 +22,14 @@ function LoginForm() {
   // Set by the API client when an expired session bounced the user here, so a
   // deep link returns them to where they were after signing in.
   const next = searchParams.get("next");
+  const oauthError = searchParams.get("error");
+  const initialError =
+    oauthError === "oauth_cancelled"
+      ? "GitHub sign-in was cancelled."
+      : oauthError
+        ? "GitHub sign-in failed. Please try again or check your GitHub App callback and permissions."
+        : null;
+  const displayedError = error ?? initialError;
 
   const signInWithGitHub = async () => {
     setError(null);
@@ -120,9 +128,9 @@ function LoginForm() {
             />
           </div>
 
-          {error && (
+          {displayedError && (
             <p role="alert" className="text-sm text-destructive">
-              {error}
+              {displayedError}
             </p>
           )}
 
