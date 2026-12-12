@@ -51,12 +51,18 @@ if [ "$EMBEDDED_REDIS" = "true" ] && [ -z "${REDIS_URL:-}" ]; then
   fi
 
   echo "[backend] Starting embedded Redis on 127.0.0.1:${REDIS_PORT} (dir=${REDIS_DATA_DIR})..."
-  redis-server \
+  set -- \
     --bind 127.0.0.1 \
     --port "$REDIS_PORT" \
     --dir "$REDIS_DATA_DIR" \
     --appendonly yes \
-    --maxmemory-policy noeviction &
+    --maxmemory-policy noeviction
+
+  if [ -n "${REDIS_MAXMEMORY:-}" ]; then
+    set -- "$@" --maxmemory "$REDIS_MAXMEMORY"
+  fi
+
+  redis-server "$@" &
   REDIS_PID=$!
 
   READY=0
@@ -83,11 +89,19 @@ if [ "$RUN_MIGRATIONS" = "true" ]; then
   pnpm --filter @revorbit/database exec prisma migrate deploy
 fi
 
+run_tsx_service() {
+  cd "$1"
+  if [ -x ./node_modules/.bin/tsx ]; then
+    exec ./node_modules/.bin/tsx src/index.ts
+  fi
+  exec pnpm start
+}
+
 echo "[backend] Starting API and Worker..."
-pnpm --filter api start &
+run_tsx_service apps/api &
 API_PID=$!
 
-pnpm --filter worker start &
+run_tsx_service apps/worker &
 WORKER_PID=$!
 
 # POSIX-portable process supervision: if either API or Worker exits, tear down
