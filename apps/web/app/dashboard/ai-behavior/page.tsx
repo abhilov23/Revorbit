@@ -491,7 +491,7 @@ export default function AiBehaviorPage() {
               <CardContent className="p-4">
                 <p className="text-sm font-medium">Per-repository controls</p>
                 <p className="mt-1 text-xs leading-5 text-muted-foreground">
-                  Fine-tune model and review limits from repository settings.
+                  Fine-tune review limits and autonomy from repository settings.
                 </p>
                 <Button
                   className="mt-3 w-full"

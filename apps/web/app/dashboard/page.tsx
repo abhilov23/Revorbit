@@ -295,7 +295,8 @@ export default function DashboardPage() {
                         {repository.fullName}
                       </p>
                       <p className="mt-0.5 truncate text-xs text-muted-foreground">
-                        {repository.settings.model}
+                        {repository.defaultBranch} · up to{" "}
+                        {repository.settings.maxFiles} files
                       </p>
                     </div>
                   </div>

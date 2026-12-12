@@ -212,7 +212,7 @@ export default function ReviewsPage() {
                         {review.pullTitle}
                       </p>
                       <p className="mt-1 text-xs text-muted-foreground">
-                        {review.model} · {review.commentCount}{" "}
+                        {review.commentCount}{" "}
                         {review.commentCount === 1 ? "finding" : "findings"}
                       </p>
                     </div>

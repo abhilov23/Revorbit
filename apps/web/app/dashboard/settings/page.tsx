@@ -97,7 +97,15 @@ export default function WorkspaceSettingsPage() {
     setSave({ status: "saving" });
 
     try {
-      const updated = await api.put<UserSettings>("/settings", settings);
+      const updated = await api.put<UserSettings>("/settings", {
+        defaultMaxFiles: settings.defaultMaxFiles,
+        pullRequestReviews: settings.pullRequestReviews,
+        inlineComments: settings.inlineComments,
+        mentionOnCritical: settings.mentionOnCritical,
+        weeklyDigest: settings.weeklyDigest,
+        emailNotifications: settings.emailNotifications,
+        defaultAutonomy: settings.defaultAutonomy,
+      });
       setSettings({ ...DEFAULTS, ...updated });
       setSave({ status: "saved" });
     } catch (cause: unknown) {

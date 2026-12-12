@@ -25,7 +25,7 @@ const steps = [
     number: "02",
     title: "Choose how reviews run",
     description:
-      "Connect a repository, enable automatic reviews, and set the model and changed-file limit for review jobs.",
+      "Connect a repository, enable automatic reviews, and set the changed-file limit and AI behavior for review jobs.",
     icon: Settings2,
     details: ["Repository-level controls", "Pause reviews at any time"],
   },

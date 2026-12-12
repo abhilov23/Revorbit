@@ -71,7 +71,7 @@ export const AUTONOMY_DESCRIPTIONS: Record<AutonomyLevel, string> = {
   SUGGEST:
     "Analyses, posts review comments, and replies when tagged @revorbit. Code is never modified.",
   PROPOSE:
-    "Opens draft fix PRs for issues and commits fixes to PR branches when tagged @revorbit fix.",
+    "Commits fixes directly to pull request branches when tagged @revorbit fix.",
   AUTONOMOUS:
     "Everything Propose allows, plus blocking reviews that change merge state.",
 };

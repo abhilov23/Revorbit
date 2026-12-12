@@ -39,7 +39,7 @@ const items = [
     icon: Settings2,
     title: "What can I configure?",
     content:
-      "For each connected repository, you can enable or pause automatic reviews, choose the AI model, and set the maximum number of changed files processed per review.",
+      "For each connected repository, you can enable or pause automatic reviews, configure the AI role and autonomy, and set the maximum number of changed files processed per review.",
   },
   {
     icon: History,

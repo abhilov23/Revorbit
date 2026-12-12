@@ -135,8 +135,7 @@ export default function ReviewDetailPage() {
               {review.pullTitle}
             </h1>
             <p className="mt-2 text-sm text-muted-foreground">
-              Reviewed {formatDateTime(review.createdAt)}{" "}
-              <span className="mx-1.5">·</span> {review.model}
+              Reviewed {formatDateTime(review.createdAt)}
               {review.headSha && (
                 <>
                   {" "}

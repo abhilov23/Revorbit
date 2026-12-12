@@ -127,7 +127,6 @@ export function RepositorySettingsForm({
   const { settings } = repository;
 
   const [enabled, setEnabled] = useState(settings.enabled);
-  const [model, setModel] = useState(settings.model);
   const [maxFiles, setMaxFiles] = useState(String(settings.maxFiles));
   const [maxTokens, setMaxTokens] = useState(String(settings.maxTokens));
   const [role, setRole] = useState<Persona>(settings.role);
@@ -146,7 +145,6 @@ export function RepositorySettingsForm({
   const parsedMaxFiles = Number(maxFiles);
   const parsedMaxTokens = Number(maxTokens);
   const valid =
-    model.trim().length > 0 &&
     Number.isInteger(parsedMaxFiles) &&
     parsedMaxFiles >= 1 &&
     parsedMaxFiles <= 100 &&
@@ -162,7 +160,6 @@ export function RepositorySettingsForm({
     try {
       await api.put(`/repositories/${repository.id}/settings`, {
         enabled,
-        model: model.trim(),
         maxFiles: parsedMaxFiles,
         maxTokens: parsedMaxTokens,
         role,
@@ -258,7 +255,7 @@ export function RepositorySettingsForm({
             <code className="rounded bg-muted px-1 py-0.5 text-xs">
               @revorbit fix
             </code>{" "}
-            commits on PRs as well as issue draft PRs.
+            commits directly on pull requests.
           </CardDescription>
         </CardHeader>
         <CardContent className="grid gap-3 border-t py-5 sm:grid-cols-2">
@@ -433,25 +430,13 @@ export function RepositorySettingsForm({
 
       <Card>
         <CardHeader>
-          <CardTitle>Model and limits</CardTitle>
+          <CardTitle>Review limits</CardTitle>
           <CardDescription>
-            Set the model used by the review worker and how much it may process.
+            Set how much changed code the review worker may process per pull
+            request.
           </CardDescription>
         </CardHeader>
         <CardContent className="grid gap-6 border-t py-5 sm:grid-cols-2">
-          <div className="space-y-2">
-            <Label htmlFor="model">AI model</Label>
-            <Input
-              id="model"
-              value={model}
-              maxLength={100}
-              onChange={(event) => {
-                setModel(event.target.value);
-                setSave({ status: "idle" });
-              }}
-              placeholder="gpt-4o-mini"
-            />
-          </div>
           <div className="space-y-2">
             <Label htmlFor="max-files">Maximum changed files</Label>
             <Input
@@ -470,7 +455,7 @@ export function RepositorySettingsForm({
               Choose between 1 and 100 files per review.
             </p>
           </div>
-          <div className="space-y-2 sm:col-span-2">
+          <div className="space-y-2">
             <Label htmlFor="max-tokens">Maximum response tokens</Label>
             <Input
               id="max-tokens"
@@ -505,8 +490,8 @@ export function RepositorySettingsForm({
           )}
           {!valid && save.status === "idle" && (
             <p className="text-destructive">
-              Enter a model, a file limit from 1 to 100, and a token limit from
-              100 to 128000.
+              Enter a file limit from 1 to 100 and a token limit from 100 to
+              128000.
             </p>
           )}
         </div>

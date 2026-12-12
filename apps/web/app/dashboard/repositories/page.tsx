@@ -283,8 +283,8 @@ export default function RepositoriesPage() {
                         {repository.fullName}
                       </p>
                       <p className="mt-1 text-xs text-muted-foreground">
-                        {repository.defaultBranch} · {repository.settings.model}{" "}
-                        · up to {repository.settings.maxFiles} files
+                        {repository.defaultBranch} · up to{" "}
+                        {repository.settings.maxFiles} files
                       </p>
                     </div>
                     <Badge

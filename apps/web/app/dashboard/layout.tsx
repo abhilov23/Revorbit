@@ -5,7 +5,6 @@ import { usePathname } from "next/navigation";
 import {
   ArrowUpRight,
   Bot,
-  Bug,
   GitBranch,
   History,
   LayoutDashboard,
@@ -22,7 +21,6 @@ const navItems = [
   { name: "Repositories", href: "/dashboard/repositories", icon: GitBranch },
   { name: "AI behavior", href: "/dashboard/ai-behavior", icon: Bot },
   { name: "Review history", href: "/dashboard/reviews", icon: History },
-  { name: "Issues", href: "/dashboard/issues", icon: Bug },
   { name: "Settings", href: "/dashboard/settings", icon: Settings2 },
   { name: "Account", href: "/dashboard/profile", icon: UserRound },
 ];
