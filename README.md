@@ -234,7 +234,9 @@ revorbit/
 │   ├── eslint-config/        # Shared ESLint config
 │   └── typescript-config/    # Shared TypeScript config
 │
-├── infrastructure/           # Docker (compose + worker image)
+├── infrastructure/           # Docker (compose, backend image, entrypoint script)
+├── heroku.yml                # Heroku container deployment manifest
+├── render.yaml               # Render Free Docker Blueprint
 ├── turbo.json
 ├── pnpm-workspace.yaml
 └── package.json
@@ -259,7 +261,7 @@ revorbit/
 - pnpm 9
 - A PostgreSQL database (local, or Neon for serverless)
 - Redis (local, or Upstash / Redis Cloud)
-- A GitHub App (see [GitHub App setup](#github-app-setup))
+- A GitHub App (see [GitHub App & OAuth setup](#github-app--oauth-setup))
 - An OpenAI-compatible AI provider API key
 
 ### Install
@@ -290,7 +292,7 @@ Key variables:
 | `AI_BASE_URL` | OpenAI-compatible base URL (empty for OpenAI) |
 | `AI_MODEL` | Model name (e.g. `gpt-4o-mini`) |
 | `SESSION_SECRET` | Signs the session cookie (min 16 chars) |
-| `RESEND_API_KEY` | Resend API key for password-reset email. Required in production; without it, development logs the message instead of sending it |
+| `RESEND_API_KEY` | Resend API key for password-reset emails (`/forgot-password` throws in production without it; development logs to console) |
 | `WORKER_CONCURRENCY` | Reviews processed in parallel by the worker |
 | `MAX_BODY_BYTES` | Maximum accepted request body size |
 | `CORS_ORIGIN` / `WEB_ORIGIN` | Dashboard origin (e.g. `http://localhost:3001`) |
@@ -319,14 +321,17 @@ This starts all apps via Turborepo:
 docker compose -f infrastructure/docker/docker-compose.yml up -d postgres redis
 ```
 
-## GitHub App setup
+## GitHub App & OAuth setup
 
-1. Go to **Settings → Developer settings → GitHub Apps** and create a new app (or update your existing app for production).
-2. Under **Identifying and authorizing users**, set the **Callback URL** to:
+Revorbit uses GitHub in two places (either one GitHub App handling both OAuth + repository webhooks, or a dedicated OAuth App for login + a GitHub App for repository automation):
+
+1. Go to **Settings → Developer settings → GitHub Apps** (and **OAuth Apps**, if using separate OAuth credentials) and create or update your app(s):
+2. Under **Authorization / Callback URL**:
    - Local: `http://localhost:3000/api/v1/auth/github/callback`
-   - Production: `https://<your-backend-domain>/api/v1/auth/github/callback` (must match `GITHUB_OAUTH_REDIRECT_URI`).
-   - *(Optional)* Set **Setup URL** to `https://<your-vercel-domain>/dashboard/repositories`.
-3. Set the **Webhook URL** to `https://<your-backend-domain>/api/v1/github/webhook` (or your tunnel URL locally) and set a **Webhook secret** matching `GITHUB_WEBHOOK_SECRET`.
+   - Production (with Vercel proxy `NEXT_PUBLIC_USE_API_PROXY=true`): `https://<your-frontend-domain>/api/v1/auth/github/callback` (e.g. `https://revorbit.abhilov.me/api/v1/auth/github/callback`, matching `GITHUB_OAUTH_REDIRECT_URI`).
+   - Production (direct backend calls): `https://<your-backend-domain>/api/v1/auth/github/callback`.
+   - Set **Homepage URL** to `https://<your-frontend-domain>` and *(optional)* **Setup URL** to `https://<your-frontend-domain>/dashboard/repositories`.
+3. On the **GitHub App**, set **Webhook URL** to `https://<your-backend-domain>/api/v1/github/webhook` (e.g. `https://api.revorbit.abhilov.me/api/v1/github/webhook`, or your tunnel URL locally) and set a **Webhook secret** matching `GITHUB_WEBHOOK_SECRET`.
 4. Grant **Repository permissions**:
    - **Contents**: *Read and write* (read for context fetching; write for `PROPOSE`/`AUTONOMOUS` fix branches and commits)
    - **Pull requests**: *Read and write* (post reviews and open draft fix PRs)
@@ -466,8 +471,8 @@ hash of the token is stored, so a database read cannot mint reset links. Account
 through GitHub OAuth have no password and cannot use this flow.
 
 Delivery goes through a pluggable mailer: with `RESEND_API_KEY` set it sends via Resend;
-without it, development logs the message (including the link) instead. Production requires
-`RESEND_API_KEY` and refuses to boot without it.
+without it, development logs the message (including the link) instead, while production throws an
+error when `/forgot-password` attempts delivery without `RESEND_API_KEY`.
 
 ## Security notes
 
@@ -634,13 +639,34 @@ Both worker queues run a periodic stale-job recovery sweep (`STALE_REVIEW_TIMEOU
 
 `infrastructure/docker/` provides two deployment modes:
 
-- `backend.Dockerfile` + `start-backend.sh` — unified backend image running **embedded Redis** (`127.0.0.1:6379` with AOF persistence and `noeviction`), `apps/api`, and `apps/worker` together in one container. Set `RUN_MIGRATIONS=true` on single-instance deployments to run `prisma migrate deploy` on boot, and leave `REDIS_URL` empty to use the embedded Redis.
+- `backend.Dockerfile` + `start-backend.sh` — unified backend image running **embedded Redis** (`127.0.0.1:6379` with AOF persistence, `--maxmemory-policy noeviction`, and optional `REDIS_MAXMEMORY`), `apps/api`, and `apps/worker` together in one container via direct `tsx` execution (avoiding redundant `pnpm` parent processes). Set `RUN_MIGRATIONS=true` on single-instance deployments to run `prisma migrate deploy` on boot, and leave `REDIS_URL` empty to use embedded Redis.
 - `docker-compose.yml` — local/container orchestration for `postgres`, standalone `redis` / `worker`, or the all-in-one `backend` service (`docker compose -f infrastructure/docker/docker-compose.yml up -d --build backend`).
 
-### Recommended split deployment (Frontend on Vercel + Backend Container)
+### Production deployment topology (Vercel + Azure VM)
 
-- **Frontend (`apps/web`) on Vercel**: Set Root Directory to `apps/web`. For first-party cookies across browsers (recommended), set `NEXT_PUBLIC_USE_API_PROXY=true`, `API_PROXY_TARGET=https://<your-backend-domain>`, and set `GITHUB_OAUTH_REDIRECT_URI=https://<your-vercel-domain>/api/v1/auth/github/callback` (matching your GitHub App's Callback URL). Alternatively, call the backend directly by setting `NEXT_PUBLIC_API_ORIGIN=https://<your-backend-domain>`.
-- **Backend (`apps/api` + `apps/worker` + embedded Redis)**: Deploy `infrastructure/docker/backend.Dockerfile` to a container host (Render, Railway, Fly.io, Heroku Container, or a VPS) connected to a managed PostgreSQL database (`DATABASE_URL`, e.g. Neon), with `CORS_ORIGIN`, `WEB_ORIGIN`, and `GITHUB_OAUTH_REDIRECT_URI` matching your deployed HTTPS origins.
+```mermaid
+flowchart LR
+  Browser["Browser (HTTPS)"] --> Vercel["Vercel apps/web (revorbit.abhilov.me)"]
+  Vercel -->|"/api/v1/* rewrite proxy (API_PROXY_TARGET)"| Caddy["Caddy TLS Reverse Proxy (api.revorbit.abhilov.me)"]
+  GH["GitHub Webhooks"] -->|"POST /api/v1/github/webhook (HMAC-SHA256)"| Caddy
+  Caddy -->|"localhost:3000"| Container
+  subgraph AzureVM["Azure Linux VM (Docker)"]
+    subgraph Container["revorbit-backend container"]
+      Api["apps/api (:3000)"]
+      Worker["apps/worker (BullMQ)"]
+      EmbeddedRedis[("Embedded redis-server (127.0.0.1:6379 + AOF)")]
+      Api <--> EmbeddedRedis
+      Worker <--> EmbeddedRedis
+    end
+  end
+  Api <--> Postgres[("Neon PostgreSQL")]
+  Worker <--> Postgres
+  Worker <-->|"Installation Octokit"| GH
+  Worker <-->|"Structured JSON"| LLM["AI Provider"]
+```
+
+- **Frontend (`apps/web`) on Vercel**: Set Root Directory to `apps/web`, enable monorepo root source inclusion, set `NEXT_PUBLIC_USE_API_PROXY=true`, and set `API_PROXY_TARGET=https://<your-backend-domain>` so auth cookies stay first-party on `https://<your-frontend-domain>`. Alternatively, call the backend directly via `NEXT_PUBLIC_API_ORIGIN`.
+- **Backend (`apps/api` + `apps/worker` + embedded Redis)**: Run `infrastructure/docker/backend.Dockerfile` on an Azure/VPS Docker host behind Caddy (for automatic Let's Encrypt TLS) with a persistent Docker volume mounted at `/data/redis`, or deploy via [render.yaml](render.yaml) / [heroku.yml](heroku.yml) connected to managed PostgreSQL (`DATABASE_URL`, e.g. Neon), with `CORS_ORIGIN`, `WEB_ORIGIN`, and `GITHUB_OAUTH_REDIRECT_URI` set to your deployed frontend origin.
 
 ## License
 
