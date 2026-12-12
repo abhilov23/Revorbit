@@ -3,6 +3,14 @@
 
 Revorbit is a GitHub App that automatically reviews pull requests with AI. When a developer opens or updates a pull request, Revorbit verifies the webhook, authenticates as the installed GitHub App, retrieves the changed files, sends the relevant code to an AI model, and posts review comments back to GitHub as inline comments — including a "Commit suggestion" for each fix.
 
+> **Live App:** [revorbit.abhilov.me](https://revorbit.abhilov.me) · **Preview Video:** [Watch walkthrough on YouTube](https://youtu.be/7BaFNYbhNRQ)
+
+## Preview
+
+[![Revorbit Preview Video](https://img.youtube.com/vi/7BaFNYbhNRQ/maxresdefault.jpg)](https://youtu.be/7BaFNYbhNRQ)
+
+*Click the preview above to watch the full demo on YouTube (`https://youtu.be/7BaFNYbhNRQ`).*
+
 ## How it works
 
 1. A developer opens, updates or marks a pull request ready on a repository where Revorbit is installed.
@@ -416,12 +424,12 @@ Each repository carries its own review profile, edited from the dashboard under
   removed from the system prompt entirely, so the reviewer stops reporting on them. With every
   area disabled, a review returns no findings.
 - **Custom instructions** — free text appended to the system prompt alongside the role.
-- **Model**, **max files**, and **max tokens** — per-repository limits that override the global defaults.
+- **Max files** and **max tokens** — per-repository limits configured from repository settings (the AI model itself is managed server-side via `AI_MODEL` on the worker).
 
 Every finding carries a **category** (`bug`, `security`, `performance`, `quality`,
 `maintainability`, `architecture`) and a **severity** (`info`, `low`, `medium`, `high`, `critical`).
 
-Initial PR reviews are only ever reported as GitHub comments and suggestions; repository code is only committed when explicitly requested via `@revorbit fix` on a PR or `revorbit fix` / **Propose fix** on an issue (requiring `PROPOSE` or `AUTONOMOUS` autonomy).
+Initial PR reviews are only ever reported as GitHub comments and suggestions; repository code is only committed when explicitly requested via `@revorbit fix` on a PR (or `revorbit fix` via GitHub issue webhook) when autonomy is `PROPOSE` or `AUTONOMOUS`.
 
 ### Partial reviews
 
@@ -446,20 +454,11 @@ capability through `hasCapability` / `assertCapability` in `packages/shared/src/
 the authority model lives in exactly one place. `OBSERVE` repositories are analysed and stored but
 never posted to GitHub.
 
-## Issue intelligence
+## Issue intelligence (backend pipeline)
 
-Issues opened on connected repositories are triaged automatically: classified (`bug`, `feature`,
-`security`, `documentation`, `performance`, `other`) with a confidence score, the files likely to
-need changing, and a proposed implementation approach.
+The backend and worker still include webhook-driven issue intelligence: issues opened on connected repositories are triaged (`bug`, `feature`, `security`, `documentation`, `performance`, `other`) with a confidence score, suspected files, and a proposed implementation approach. *(The web dashboard focuses on connected repositories, AI behavior, and pull request reviews rather than displaying an issues tab.)*
 
-Commenting `revorbit fix` on an issue (or using **Propose fix** in the dashboard) asks for a
-proposed fix. This requires the repository's autonomy to be at least `PROPOSE`. Revorbit then
-creates `revorbit/fix-<number>`, commits the generated files, and opens a **draft** pull request.
-Drafts are never merged by Revorbit.
-
-Whether a fix is available is computed server-side from the repository's autonomy and returned as
-`canGenerateFix`, so the dashboard reflects the rule that actually gates the operation rather than
-re-implementing it in the browser. The endpoint re-checks regardless.
+Commenting `revorbit fix` on an issue triggers a proposed fix via webhook when the repository's autonomy is at least `PROPOSE`. Revorbit creates `revorbit/fix-<number>`, commits the generated files, and opens a **draft** pull request. Drafts are never merged by Revorbit.
 
 Issue bodies and repository content are untrusted input. The analysis prompts label them as data
 and keep the output contract outside the untrusted block.
@@ -545,11 +544,11 @@ Each repository can be configured per its `RepositorySettings` record:
 - `security` / `correctness` / `performance` / `style` — which focus areas the prompt includes.
 - `customPrompt` — extra instructions appended to the system prompt.
 - `autonomyLevel` — how much authority the agent has (`OBSERVE` … `AUTONOMOUS`).
-- `model` — the AI model used for this repo (overrides the global default).
+- `model` — server-assigned AI model stored in `RepositorySettings` (defaults to worker `AI_MODEL`; not exposed as a selector in the dashboard).
 - `maxFiles` — max number of changed files to send to the model.
 - `maxTokens` — cap on the AI response length.
 
-Account-level defaults live in `UserSettings` (default model, max files, default autonomy,
+Account-level defaults live in `UserSettings` (default max files, default autonomy, review toggles, and
 notification preferences) and are applied to repositories as they are connected. Existing
 repositories keep their own settings and can be changed individually at any time.
 
